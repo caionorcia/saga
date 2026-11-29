@@ -126,7 +126,7 @@ describe('"Respondido no grupo": a regra', () => {
     repo.setGroupMembers(G_ANA, [ANA])
     add(ANA, { minutesAgo: 60 })
     add(G_ANA, { minutesAgo: 30, fromMe: true })
-    expect(setNeedsReply(repo, ANA, true)).toBe(true)
+    expect(setNeedsReply(repo, ANA, true).changed).toBe(true)
     const c = contact(ANA)
     expect(c.needsReply).toBe(true)
     expect(c.replyDecision).toEqual({ needed: true, by: 'user', reason: null })

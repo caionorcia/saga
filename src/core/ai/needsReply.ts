@@ -14,6 +14,7 @@ import {
   type ReplyQuality,
   type ReplyReason
 } from '../../shared/feedback'
+import { ANSWERED_NOTE, TEAM_ANSWERED_NOTE, codedMessage, type FeedbackErrorCode } from '../../shared/feedbackErrors'
 import { render } from './prompt'
 
 /** "reason" da IA: até este tamanho */
@@ -161,11 +162,23 @@ export function replyContext(repo: Repo, jid: string): string {
   return text.length > CONTEXT_TEXT_MAX ? text.slice(-CONTEXT_TEXT_MAX) : text
 }
 
+/**
+ * v0.12.2: a mensagem começa com o código ("[no_reason] falta o motivo"): o Electron só leva a mensagem pelo IPC e a
+ * interface mostra o motivo em português (`shared/feedbackErrors.ts`).
+ */
 export class ReplyFeedbackError extends Error {
-  constructor(message: string) {
-    super(message)
+  readonly code: FeedbackErrorCode
+  constructor(code: FeedbackErrorCode, message: string) {
+    super(codedMessage(code, message))
     this.name = 'ReplyFeedbackError'
+    this.code = code
   }
+}
+
+/** O que uma avaliação fez: `changed` = a lista ou os alertas mudaram; `note` = aviso curto para a tela (ou null). */
+export interface FeedbackOutcome {
+  changed: boolean
+  note: string | null
 }
 
 const clean = (s: string | null | undefined): string | null => {
@@ -188,22 +201,65 @@ interface AppView {
  */
 function current(repo: Repo, jid: string): { last: MessageRow; app: AppView } {
   const last = repo.lastMessage(jid)
-  if (!last || mentorSide(last)) throw new ReplyFeedbackError('a conversa não está esperando resposta')
+  if (!last || mentorSide(last)) throw new ReplyFeedbackError('not_waiting', 'a conversa não está esperando resposta')
+  return { last, app: appView(repo, jid, last) }
+}
+
+function appView(repo: Repo, jid: string, last: MessageRow): AppView {
   const group = repo.groupAnswer(jid)
   if (group) {
-    return { last, app: { appNeeds: false, appReason: groupAnswerReason(group), appSource: 'group', model: null } }
+    return { appNeeds: false, appReason: groupAnswerReason(group), appSource: 'group', model: null }
   }
   const cur = repo.getReplyCheck(jid)
   const same = cur && cur.msgId === last.id ? cur : null
   return {
-    last,
-    app: {
-      appNeeds: same?.appNeeds ?? null,
-      appReason: same?.appReason ?? null,
-      appSource: same?.appSource ?? null,
-      model: same?.model ?? null
+    appNeeds: same?.appNeeds ?? null,
+    appReason: same?.appReason ?? null,
+    appSource: same?.appSource ?? null,
+    model: same?.model ?? null
+  }
+}
+
+/**
+ * v0.12.2: a conversa já foi respondida (a última mensagem é do mentor ou, num grupo, da equipe). Num grupo em que a
+ * equipe respondeu depois do mentorado (e o mentor não), a última mensagem do mentorado dessa espera, com o trecho.
+ */
+function menteeAnsweredByTeam(repo: Repo, jid: string): { msg: MessageRow; context: string } | null {
+  const all = repo.listMessages(jid, 300)
+  let start = 0
+  for (let i = all.length - 1; i >= 0; i--) {
+    if (all[i].fromMe) {
+      start = i + 1
+      break
     }
   }
+  const theirs = all.slice(start).filter((m) => !mentorSide(m))
+  if (theirs.length === 0) return null
+  const isGroup = repo.isGroup(jid)
+  const text = theirs.slice(-CONTEXT_MESSAGES).map((m) => render(m, isGroup)).join('\n')
+  return { msg: theirs[theirs.length - 1], context: text.length > CONTEXT_TEXT_MAX ? text.slice(-CONTEXT_TEXT_MAX) : text }
+}
+
+/**
+ * "Não precisa responder" / "Precisa sim" numa conversa que já foi respondida (a tela ainda mostrava a espera): resolve
+ * o "esperando" que sobrou e, se a equipe respondeu o mentorado, grava a avaliação para a última mensagem dele.
+ */
+function answeredAlready(repo: Repo, jid: string, needed: boolean, reason: ReplyReason | undefined, alertId: number | null): FeedbackOutcome {
+  if (alertId === null) alertId = repo.listAlerts(jid).find((a) => a.kind === 'esperando')?.id ?? null
+  const changed = repo.dismissAlert(jid, 'esperando')
+  const target = menteeAnsweredByTeam(repo, jid)
+  if (!target) return { changed, note: ANSWERED_NOTE }
+  repo.saveReplyFeedback({
+    jid,
+    msgId: target.msg.id,
+    alertId,
+    verdict: needed ? 'reply_needed' : 'reply_not_needed',
+    ...appView(repo, jid, target.msg),
+    reasonCode: needed ? null : reason!.code,
+    reasonText: needed ? null : clean(reason!.text),
+    contextText: target.context
+  })
+  return { changed, note: TEAM_ANSWERED_NOTE }
 }
 
 /**
@@ -211,8 +267,16 @@ function current(repo: Repo, jid: string): { last: MessageRow; app: AppView } {
  * `false` ("Não precisa responder", com o motivo) tira da lista e resolve o "esperando"; `true` ("Precisa sim", ou 👍 no
  * "esperando") devolve/mantém na lista. `alertId`: o "esperando" de onde veio a avaliação. `true` se algo mudou.
  */
-export function setNeedsReply(repo: Repo, jid: string, needed: boolean, reason?: ReplyReason, alertId: number | null = null): boolean {
-  if (!needed && !reason) throw new ReplyFeedbackError('falta o motivo')
+export function setNeedsReply(
+  repo: Repo,
+  jid: string,
+  needed: boolean,
+  reason?: ReplyReason,
+  alertId: number | null = null
+): FeedbackOutcome {
+  if (!needed && !reason) throw new ReplyFeedbackError('no_reason', 'falta o motivo')
+  const latest = repo.lastMessage(jid)
+  if (latest && mentorSide(latest)) return answeredAlready(repo, jid, needed, reason, alertId)
   const { last, app } = current(repo, jid)
   if (alertId === null && !needed) alertId = repo.listAlerts(jid).find((a) => a.kind === 'esperando')?.id ?? null
   repo.saveReplyFeedback({
@@ -227,13 +291,21 @@ export function setNeedsReply(repo: Repo, jid: string, needed: boolean, reason?:
   })
   let changed = repo.setUserReply(jid, last.id, needed)
   if (!needed) changed = repo.dismissAlert(jid, 'esperando') || changed
-  return changed
+  return { changed, note: null }
 }
 
 /** 👍 no "O SagaZap acha que esta conversa não precisa de resposta": grava `reply_ok` (fica fora da lista). */
-export function confirmNoReply(repo: Repo, jid: string): boolean {
+export function confirmNoReply(repo: Repo, jid: string): FeedbackOutcome {
+  const latest = repo.lastMessage(jid)
+  if (latest && mentorSide(latest)) return { changed: false, note: ANSWERED_NOTE }
   const { last, app } = current(repo, jid)
-  if (app.appNeeds !== false) throw new ReplyFeedbackError('o SagaZap não decidiu que esta conversa dispensa resposta')
+  if (app.appNeeds !== false) {
+    // o mentor já tinha confirmado (clique repetido, ou a IA reavaliou depois): fica como ele disse
+    const cur = repo.getReplyCheck(jid)
+    if (cur && cur.msgId === last.id && cur.userNeeds === false) return { changed: false, note: null }
+    // a decisão mudou entre a tela e o clique (mensagem nova ou a IA reavaliou)
+    throw new ReplyFeedbackError('reply_changed', 'o SagaZap não decidiu que esta conversa dispensa resposta')
+  }
   repo.saveReplyFeedback({
     jid,
     msgId: last.id,
@@ -244,7 +316,7 @@ export function confirmNoReply(repo: Repo, jid: string): boolean {
     reasonText: null,
     contextText: replyContext(repo, jid)
   })
-  return repo.setUserReply(jid, last.id, false)
+  return { changed: repo.setUserReply(jid, last.id, false), note: null }
 }
 
 // --- aprendizado ---

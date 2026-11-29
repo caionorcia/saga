@@ -67,6 +67,16 @@ describe('IPC das avaliações de alertas', () => {
     expect(service.alertFeedbackCsv).not.toHaveBeenCalled()
   })
 
+  it('v0.12.2: argumentos recusados levam o código [invalid_args] e registram só o método', async () => {
+    off()
+    const invalid: string[] = []
+    off = registerIpc(service as never, { getWindow: () => null, isTrustedSender: (u) => u === APP, onInvalidArgs: (m) => invalid.push(m) })
+    await expect(call('setNeedsReply', APP, 'j@s.whatsapp.net', false, { code: 'encerrada', text: 'x'.repeat(5000) })).rejects.toThrow(/^\[invalid_args\]/)
+    await expect(call('rateAlert', 'https://evil.example/', 1, 'up')).rejects.toThrow(/^\[untrusted\]/)
+    expect(invalid).toEqual(['setNeedsReply'])
+    expect(service.setNeedsReply).not.toHaveBeenCalled()
+  })
+
   it('valida os argumentos e repassa ao serviço', async () => {
     await expect(call('rateAlert', APP, 1, 'down')).rejects.toThrow(/argumentos inválidos/)
     await call('rateAlert', APP, 7, 'down', { code: 'brincadeira' })

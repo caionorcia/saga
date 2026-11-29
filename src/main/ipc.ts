@@ -3,7 +3,8 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { SagaService } from '../core/service'
 import { EVENTS, INVOKE_METHODS, invokeChannel, type InvokeMethod, type SagaApi, type UpdateCheck } from '../shared/api'
-import { validateIpcArgs } from './guards'
+import { InvalidIpcArgsError, validateIpcArgs } from './guards'
+import { codedMessage } from '../shared/feedbackErrors'
 import type { ConvoAction } from '../shared/copiloto'
 import { SINGLE_FILE_EXT } from '../core/kb/importer'
 import { backupFileName } from '../core/backup/manager'
@@ -20,6 +21,8 @@ export interface IpcOptions {
   isTrustedSender: (frameUrl: string) => boolean
   /** registra cada chamada recusada (só método e URL do remetente, nunca os argumentos) */
   onRefused?: (method: string, frameUrl: string | null) => void
+  /** v0.12.2: registra cada chamada com argumentos recusados (só o método) */
+  onInvalidArgs?: (method: string) => void
   /** depois de salvar as configurações (ex.: abrir com o Windows) */
   onSettingsSaved?: () => void
   /** o usuário clicou em "Atualizar" */
@@ -237,9 +240,21 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
         } catch {
           // registrar nunca pode quebrar a recusa
         }
-        throw new Error(`chamada recusada: origem não confiável (${m})`)
+        throw new Error(codedMessage('untrusted', `chamada recusada: origem não confiável (${m})`))
       }
-      validateIpcArgs(m, args)
+      try {
+        validateIpcArgs(m, args)
+      } catch (err) {
+        // v0.12.2: registra só o método (nunca os argumentos, que podem trazer texto de mensagens)
+        if (err instanceof InvalidIpcArgsError) {
+          try {
+            opts.onInvalidArgs?.(m)
+          } catch {
+            // registrar nunca pode quebrar a recusa
+          }
+        }
+        throw err
+      }
       return fn(...args)
     })
   }

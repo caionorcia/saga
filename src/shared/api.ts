@@ -26,6 +26,8 @@ import type { AlertQuality, ExportFeedbackOptions, ExportFeedbackResult, RateRea
 
 export type { ConnState, QueueStats, Provider, TranscriberKind, KeyKind, ContactKind, AlertKind, ThemePref }
 export type { AlertQuality, ExportFeedbackOptions, ExportFeedbackResult, RateReason, ReplyDecision, ReplyReason }
+import type { FeedbackResult } from './feedbackErrors'
+export type { FeedbackResult }
 export type { KbChunkView, KbFilePatch, KbImportResult, KbPackageView, KbRole, KbSource }
 export type { SearchFilters, SearchResult, SearchSummaryResult }
 export type { AutoBackupPatch, BackupExportOptions, BackupExportResult, BackupOpenResult, BackupRestoreMode, BackupRestoreResult, BackupStatus }
@@ -232,16 +234,16 @@ export interface SagaApi {
    * de ideia atualiza). O 👎 resolve o alerta e, com `reason.correctKind`, cria esse tipo (marcado como do mentor).
    * No "esperando", 👍 = precisa responder mesmo; o 👎 dele é `setNeedsReply(jid, false, motivo)`.
    */
-  rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason): Promise<void>
+  rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason): Promise<FeedbackResult>
   /**
    * "Para responder": `false` = "Não precisa responder" (motivo obrigatório; tira da lista e resolve o "esperando");
    * `true` = "Precisa sim" (devolve à lista). Vale até chegar outra mensagem do contato; vira exemplo para a IA.
    */
-  setNeedsReply(jid: string, needed: boolean, reason?: ReplyReason): Promise<void>
+  setNeedsReply(jid: string, needed: boolean, reason?: ReplyReason): Promise<FeedbackResult>
   /** 👍 no "O SagaZap acha que esta conversa não precisa de resposta" */
-  confirmNoReply(jid: string): Promise<void>
+  confirmNoReply(jid: string): Promise<FeedbackResult>
   /** "Faltou um alerta?": registra o exemplo e cria o alerta (opcional: a mensagem e um texto do mentor) */
-  reportMissedAlert(jid: string, kind: AlertKind, msgId?: string | null, text?: string | null): Promise<void>
+  reportMissedAlert(jid: string, kind: AlertKind, msgId?: string | null, text?: string | null): Promise<FeedbackResult>
   /** contagens de 👍/👎/faltou por tipo, últimos 30 dias */
   alertQuality(): Promise<AlertQuality>
   /** abre "Salvar como" e grava o CSV das avaliações (UTF-8 com BOM, ";"); o arquivo traz trechos das mensagens */

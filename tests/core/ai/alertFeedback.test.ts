@@ -65,7 +65,7 @@ describe('rateAlert', () => {
 
   it('👍 grava o exemplo completo e o alerta continua (com a avaliação)', () => {
     const id = activeId(A, 'urgente')
-    expect(rateAlert(repo, id, 'up')).toBe(false)
+    expect(rateAlert(repo, id, 'up').changed).toBe(false)
     expect(repo.listAlerts(A)).toEqual([expect.objectContaining({ id, rating: 'up' })])
     expect(repo.listFeedback()).toEqual([
       expect.objectContaining({
@@ -79,7 +79,7 @@ describe('rateAlert', () => {
     const id = activeId(A, 'urgente')
     rateAlert(repo, id, 'up')
     clock.advance(1000)
-    expect(rateAlert(repo, id, 'down', { code: 'brincadeira', text: '  era   piada  ' })).toBe(true)
+    expect(rateAlert(repo, id, 'down', { code: 'brincadeira', text: '  era   piada  ' }).changed).toBe(true)
     expect(repo.listAlerts(A)).toEqual([])
     const fb = repo.listFeedback()
     expect(fb).toHaveLength(1)
@@ -111,8 +111,8 @@ describe('rateAlert', () => {
     expect(repo.listFeedback()[0].contextText).toBe('Mentor: Como vai?')
   })
 
-  it('alerta inexistente ou 👎 sem motivo: erro', () => {
-    expect(() => rateAlert(repo, 999, 'up')).toThrow(FeedbackError)
+  it('alerta inexistente: "já tinha sido resolvido" (v0.12.2); 👎 sem motivo: erro', () => {
+    expect(rateAlert(repo, 999, 'up')).toEqual({ changed: false, note: 'Esse alerta já tinha sido resolvido.' })
     expect(() => rateAlert(repo, activeId(A, 'urgente'), 'down')).toThrow(FeedbackError)
   })
 })
@@ -121,7 +121,7 @@ describe('reportMissedAlert', () => {
   it('grava "missed" com as mensagens recentes e cria o alerta do mentor', () => {
     add({ id: 'a1', minutesAgo: 30, text: 'Não consigo abrir a planilha' })
     add({ id: 'a2', minutesAgo: 20, text: 'Tentei de tudo' })
-    expect(reportMissedAlert(repo, A, 'travado', 'a1', 'Está travada há dias')).toBe(true)
+    expect(reportMissedAlert(repo, A, 'travado', 'a1', 'Está travada há dias').changed).toBe(true)
     expect(repo.listAlerts(A)).toEqual([expect.objectContaining({ kind: 'travado', source: 'user', msgId: 'a1', detail: 'Está travada há dias' })])
     expect(repo.listFeedback()[0]).toMatchObject({ alertId: null, verdict: 'missed', kind: 'travado', msgId: 'a1', reasonText: 'Está travada há dias', contextText: 'Mentorado: Não consigo abrir a planilha' })
     reportMissedAlert(repo, A, 'urgente', null, null)

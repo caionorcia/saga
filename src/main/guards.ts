@@ -4,6 +4,7 @@
 import { posix, win32 } from 'node:path'
 import { ALERT_KINDS, CONTACT_KINDS, type InvokeMethod } from '../shared/api'
 import { REASON_CODES, REASON_TEXT_MAX, REPLY_REASON_CODES } from '../shared/feedback'
+import { codedMessage } from '../shared/feedbackErrors'
 import { AI_ALERT_KINDS } from '../shared/triage'
 import { KB_LIMITS, KB_ROLES } from '../shared/kb'
 import { SEARCH_KINDS, SEARCH_LIMITS, SEARCH_PERIODS } from '../shared/search'
@@ -78,7 +79,7 @@ export function isExternalHttpUrl(url: string): boolean {
 
 export class InvalidIpcArgsError extends Error {
   constructor(method: string) {
-    super(`argumentos inválidos para ${method}`)
+    super(codedMessage('invalid_args', `argumentos inválidos para ${method}`))
     this.name = 'InvalidIpcArgsError'
   }
 }

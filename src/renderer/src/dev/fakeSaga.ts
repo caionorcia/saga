@@ -6,6 +6,7 @@ import { DEFAULT_SEND_SCHEDULE, cloneSchedule, isWithinSendHours, outsideHoursTe
 import { loadDemo, loadDemoFeedback, loadDemoReplyFeedback, type DemoContact, type DemoFeedback, type DemoReplyFeedback } from '../../../core/demo'
 import type { GroupAnswer, ReplyDecision } from '../../../shared/feedback'
 import { GROUP_ANSWER_MAX_MEMBERS } from '../../../shared/triage'
+import { ALERT_GONE_NOTE, ANSWERED_NOTE, codedMessage } from '../../../shared/feedbackErrors'
 import { createFakeKb } from './fakeKb'
 import { buildSnippet, isEmptyQuery, matchedPieces, parseQuery } from '../../../core/search/query'
 import type { BackupCounts, BackupStatus } from '../../../shared/backup'
@@ -694,14 +695,19 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         if (!a) continue
         if (a.kind === 'esperando') {
           // 👍 = precisa responder mesmo; o 👎 do "esperando" é setNeedsReply(jid, false, motivo)
-          if (verdict === 'down') throw new Error('use "Não precisa responder" para o alerta "esperando"')
+          if (verdict === 'down') throw new Error(codedMessage('esperando_down', 'use "Não precisa responder" para o alerta "esperando"'))
+          if (lastOf(find(jid)!).fromMe) {
+            alerts.set(jid, list.filter((x) => x.id !== alertId))
+            contactListeners.forEach((l) => l())
+            return { note: ANSWERED_NOTE }
+          }
           const app = decisionOf(find(jid)!)
           saveReplyFeedback(jid, { verdict: 'reply_needed', appNeeds: app && app.by !== 'user' ? app.needed : null, reasonCode: null, alertId })
           replies.set(jid, { msgId: lastOf(find(jid)!).id, decision: { needed: true, by: 'user', reason: null } })
           a.rating = 'up'
           contactListeners.forEach((l) => l())
           emitState()
-          return
+          return { note: null }
         }
         const prev = feedback.findIndex((f) => f.alertId === alertId)
         if (prev >= 0) feedback.splice(prev, 1)
@@ -717,9 +723,10 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         }
         contactListeners.forEach((l) => l())
         emitState()
-        return
+        return { note: null }
       }
-      throw new Error('alerta não encontrado')
+      // v0.12.2: alerta que a tela ainda mostrava, mas já foi resolvido
+      return { note: ALERT_GONE_NOTE }
     },
     reportMissedAlert: async (jid, kind, msgId, text) => {
       record('reportMissedAlert', [jid, kind, msgId, text], undefined)
@@ -730,12 +737,18 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       }
       contactListeners.forEach((l) => l())
       emitState()
+      return { note: null }
     },
     setNeedsReply: async (jid, needed, reason) => {
       record('setNeedsReply', [jid, needed, reason], undefined)
       const c = find(jid)
-      if (!c || !lastOf(c) || lastOf(c).fromMe) throw new Error('a conversa não está esperando resposta')
-      if (!needed && !reason) throw new Error('falta o motivo')
+      if (!needed && !reason) throw new Error(codedMessage('no_reason', 'falta o motivo'))
+      if (!c || !lastOf(c)) throw new Error(codedMessage('not_waiting', 'a conversa não está esperando resposta'))
+      if (lastOf(c).fromMe) {
+        alerts.set(jid, (alerts.get(jid) ?? []).filter((a) => a.kind !== 'esperando'))
+        contactListeners.forEach((l) => l())
+        return { note: ANSWERED_NOTE }
+      }
       const app = decisionOf(c)
       const appNeeds = app && app.by !== 'user' ? app.needed : null
       const waiting = (alerts.get(jid) ?? []).find((a) => a.kind === 'esperando')
@@ -749,16 +762,20 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       if (!needed) alerts.set(jid, (alerts.get(jid) ?? []).filter((a) => a.kind !== 'esperando'))
       contactListeners.forEach((l) => l())
       emitState()
+      return { note: null }
     },
     confirmNoReply: async (jid) => {
       record('confirmNoReply', [jid], undefined)
       const c = find(jid)
+      if (c && lastOf(c)?.fromMe) return { note: ANSWERED_NOTE }
       const app = c ? decisionOf(c) : null
-      if (!c || !app || app.by === 'user' || app.needed) throw new Error('o SagaZap não decidiu que esta conversa dispensa resposta')
+      if (c && app?.by === 'user' && !app.needed) return { note: null }
+      if (!c || !app || app.by === 'user' || app.needed) throw new Error(codedMessage('reply_changed', 'o SagaZap não decidiu que esta conversa dispensa resposta'))
       saveReplyFeedback(jid, { verdict: 'reply_ok', appNeeds: false, reasonCode: null })
       replies.set(jid, { msgId: lastOf(c).id, decision: { needed: false, by: 'user', reason: null } })
       contactListeners.forEach((l) => l())
       emitState()
+      return { note: null }
     },
     alertQuality: async () => {
       const since = Date.now() - 30 * 86_400_000

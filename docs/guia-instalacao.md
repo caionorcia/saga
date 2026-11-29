@@ -347,6 +347,10 @@ Ao desligar, a fila deste computador é apagada. O que já foi enviado continua 
   o histórico chega outra vez e as mensagens vão de novo ao Copiloto, sem duplicar. Uns 10 minutos depois, a linha
   **Remetentes dos grupos** em Configurações mostra a contagem nova.
 
+#### Avaliações (versão 0.12.2)
+
+- Se uma avaliação (👍/👎, **Não precisa responder**, **Precisa sim**) não puder ser salva, o aviso agora diz o motivo; e numa conversa que você ou a equipe já respondeu, ela é aceita com o aviso "Essa conversa já foi respondida".
+
 #### Agradecimentos e menções (versão 0.12.1)
 
 - Quando a última mensagem do mentorado é só um agradecimento, uma confirmação, uma despedida ou um emoji ("Valeu,

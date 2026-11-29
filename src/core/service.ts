@@ -7,7 +7,8 @@ import { CLASSIFY_MAX_AGE_MS, RESOLVED_BY_REPLY, classifyChat, replyUndecided } 
 import { WAIT_RED_MS } from '../shared/triage'
 import type { AlertQuality, RateReason, ReplyReason } from '../shared/feedback'
 import { alertQuality, feedbackCsv, rateAlert, reportMissedAlert } from './ai/alertFeedback'
-import { applyReplyRule, confirmNoReply, ruleSaysNoReply, setNeedsReply } from './ai/needsReply'
+import { applyReplyRule, confirmNoReply, ruleSaysNoReply, setNeedsReply, type FeedbackOutcome } from './ai/needsReply'
+import { codedMessage, feedbackErrorCode, type FeedbackResult } from '../shared/feedbackErrors'
 import { hasFreeSpace as defaultHasFreeSpace } from './disk'
 import { BudgetExceededError, CostTracker } from './ai/budget'
 import {
@@ -928,37 +929,53 @@ export class SagaService extends EventEmitter {
   }
 
   /**
-   * 👍/👎 num alerta da IA (ver `ai/alertFeedback.ts`). O 👎 resolve o alerta e, com o tipo certo, cria esse.
-   * O registro de diagnóstico só leva o veredito e o tipo (nunca texto nem jid).
+   * v0.12.2: roda uma avaliação. Sucesso: avisa a lista se algo mudou (ou se a tela estava desatualizada, `note`).
+   * Falha: a tela é atualizada do mesmo jeito (o que ela mostrava pode ter mudado) e o erro sai com um código estável no
+   * começo da mensagem ("[codigo] …"), que a interface traduz. O registro de diagnóstico leva só o veredito, o código do
+   * motivo e o do erro (nunca texto nem jid).
    */
-  async rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason): Promise<void> {
-    const changed = rateAlert(this.repo, alertId, verdict, reason)
-    this.diag('alert_feedback', `verdict=${verdict}${reason ? ` reason=${reason.code}` : ''}`)
-    if (changed) this.markContacts()
+  private feedback(kind: 'alert_feedback' | 'reply_feedback', detail: string, run: () => FeedbackOutcome): FeedbackResult {
+    try {
+      const r = run()
+      this.diag(kind, `${detail}${r.note ? ' stale=1' : ''}`)
+      if (r.changed || r.note) this.markContacts()
+      return { note: r.note }
+    } catch (e) {
+      const code = feedbackErrorCode(e) ?? 'unknown'
+      this.diag(`${kind}_failed`, `${detail} code=${code}`)
+      this.markContacts()
+      if (code !== 'unknown') throw e
+      throw new Error(codedMessage('unknown', e instanceof Error ? e.message : String(e)))
+    }
+  }
+
+  /**
+   * 👍/👎 num alerta da IA (ver `ai/alertFeedback.ts`). O 👎 resolve o alerta e, com o tipo certo, cria esse.
+   */
+  async rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason): Promise<FeedbackResult> {
+    return this.feedback('alert_feedback', `verdict=${verdict}${reason ? ` reason=${reason.code}` : ''}`, () =>
+      rateAlert(this.repo, alertId, verdict, reason)
+    )
   }
 
   /**
    * "Não precisa responder" (`needed` false, com o motivo) ou "Precisa sim" (true): vale até chegar outra mensagem do
-   * contato e vira um exemplo para a IA. O registro de diagnóstico só leva o veredito e o código do motivo.
+   * contato e vira um exemplo para a IA.
    */
-  async setNeedsReply(jid: string, needed: boolean, reason?: ReplyReason): Promise<void> {
-    const changed = setNeedsReply(this.repo, jid, needed, reason)
-    this.diag('reply_feedback', `verdict=${needed ? 'reply_needed' : 'reply_not_needed'}${reason ? ` reason=${reason.code}` : ''}`)
-    if (changed) this.markContacts()
+  async setNeedsReply(jid: string, needed: boolean, reason?: ReplyReason): Promise<FeedbackResult> {
+    return this.feedback('reply_feedback', `verdict=${needed ? 'reply_needed' : 'reply_not_needed'}${reason ? ` reason=${reason.code}` : ''}`, () =>
+      setNeedsReply(this.repo, jid, needed, reason)
+    )
   }
 
   /** 👍 no "O SagaZap acha que esta conversa não precisa de resposta". */
-  async confirmNoReply(jid: string): Promise<void> {
-    const changed = confirmNoReply(this.repo, jid)
-    this.diag('reply_feedback', 'verdict=reply_ok')
-    if (changed) this.markContacts()
+  async confirmNoReply(jid: string): Promise<FeedbackResult> {
+    return this.feedback('reply_feedback', 'verdict=reply_ok', () => confirmNoReply(this.repo, jid))
   }
 
   /** "Faltou um alerta?": grava o exemplo e cria o alerta, marcado como do mentor. */
-  async reportMissedAlert(jid: string, kind: AlertKind, msgId?: string | null, text?: string | null): Promise<void> {
-    const changed = reportMissedAlert(this.repo, jid, kind, msgId ?? null, text ?? null)
-    this.diag('alert_feedback', `verdict=missed kind=${kind}`)
-    if (changed) this.markContacts()
+  async reportMissedAlert(jid: string, kind: AlertKind, msgId?: string | null, text?: string | null): Promise<FeedbackResult> {
+    return this.feedback('alert_feedback', `verdict=missed kind=${kind}`, () => reportMissedAlert(this.repo, jid, kind, msgId ?? null, text ?? null))
   }
 
   /** "Qualidade dos alertas": contagens dos últimos 30 dias. */
@@ -1047,8 +1064,13 @@ export class SagaService extends EventEmitter {
   private refreshWaitingAlerts(): boolean {
     const now = this.clock.now()
     let changed = false
-    for (const c of this.repo.listContacts({ includeHidden: false })) {
+    // v0.12.2: conversa escondida também perde o "esperando" que não vale mais (aberta, ela mostrava 👍/👎 que falhavam)
+    for (const c of this.repo.listContacts({ includeHidden: true })) {
       const active = c.alerts.includes('esperando')
+      if (c.hidden) {
+        if (active && (c.waitingSince === null || !c.needsReply)) changed = this.repo.dismissAlert(c.jid, 'esperando') || changed
+        continue
+      }
       const late = c.needsReply && c.waitingSince !== null && now - c.waitingSince > WAIT_RED_MS
       if (late && !active) {
         if (c.isGroup && !this.repo.hasMentionSince(c.jid, c.waitingSince!)) continue

@@ -124,7 +124,7 @@ describe('setNeedsReply / confirmNoReply / 👍 no "esperando"', () => {
   it('"Não precisa responder": tira da lista, resolve o "esperando" e grava o exemplo com o trecho e o motivo', () => {
     repo.upsertAlert({ jid: A, kind: 'esperando', detail: 'Sem resposta há mais de 2 dias.', msgId: 'a1' })
     const alertId = repo.listAlerts(A)[0].id
-    expect(setNeedsReply(repo, A, false, { code: 'ligacao', text: ' Liguei  pra ela ' })).toBe(true)
+    expect(setNeedsReply(repo, A, false, { code: 'ligacao', text: ' Liguei  pra ela ' }).changed).toBe(true)
     expect(contact()).toMatchObject({ needsReply: false, replyDecision: { needed: false, by: 'user', reason: null } })
     expect(repo.listAlerts(A)).toEqual([])
     const [f] = repo.listReplyFeedback()
@@ -136,10 +136,11 @@ describe('setNeedsReply / confirmNoReply / 👍 no "esperando"', () => {
     expect(repo.getAlert(alertId)!.rating).toBe('down')
   })
 
-  it('sem motivo: recusa; conversa em que o mentor falou por último: recusa', () => {
+  it('sem motivo: recusa; conversa em que o mentor falou por último: "já foi respondida" (v0.12.2)', () => {
     expect(() => setNeedsReply(repo, A, false)).toThrow(ReplyFeedbackError)
     add({ id: 'a2', minutesAgo: 1, fromMe: true, text: 'Recebido' })
-    expect(() => setNeedsReply(repo, A, false, { code: 'outro' })).toThrow(ReplyFeedbackError)
+    expect(setNeedsReply(repo, A, false, { code: 'outro' }).note).toMatch(/já foi respondida/)
+    expect(repo.listReplyFeedback()).toEqual([])
   })
 
   it('"Precisa sim" depois da IA dizer que não: volta para a lista e grava a correção (o SagaZap errou)', () => {

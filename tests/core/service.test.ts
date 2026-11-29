@@ -913,6 +913,34 @@ describe('SagaService', () => {
       expect(lines.join('\n')).not.toMatch(/relatório|liguei|Ana|5547999998888/)
     })
 
+    it('v0.12.2: avaliação recusada atualiza a tela, sai com código e o registro não tem texto; mentor respondeu: aviso', async () => {
+      const lines: string[] = []
+      await service.stop()
+      service = make({ diag: (k, d) => lines.push(`${k} ${d}`) })
+      repo.upsertContact({ jid: JID, pushName: 'Ana' })
+      ins('c1', NOW - 50 * H, false, 'Segue o comprovante secreto')
+      const changed = vi.fn()
+      service.onContactsChanged(changed)
+      await expect(service.confirmNoReply(JID)).rejects.toThrow(/^\[reply_changed\]/)
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled())
+      ins('m1', NOW - 1 * H, true, 'Recebido, obrigado')
+      expect(await service.setNeedsReply(JID, false, { code: 'outro' })).toEqual({ note: 'Essa conversa já foi respondida (por você ou pela equipe).' })
+      expect(lines.filter((l) => l.startsWith('reply_feedback'))).toEqual([
+        'reply_feedback_failed verdict=reply_ok code=reply_changed',
+        'reply_feedback verdict=reply_not_needed reason=outro stale=1'
+      ])
+      expect(lines.join('\n')).not.toMatch(/comprovante|Recebido|Ana|5547999998888/)
+    })
+
+    it('v0.12.2: conversa escondida perde o "esperando" que não vale mais (o mentor já respondeu)', async () => {
+      repo.upsertContact({ jid: JID, pushName: 'Ana' })
+      ins('c1', NOW - 50 * H, false, 'Pergunta')
+      expect((await service.listContacts(false))[0].alerts).toEqual(['esperando'])
+      repo.setHidden(JID, true)
+      ins('m1', NOW - 1 * H, true, 'Resposta')
+      expect(await service.listAlerts(JID)).toEqual([])
+    })
+
     it('decisão da IA "não precisa": sem "esperando" e o ativo some; confirmNoReply (👍) grava reply_ok', async () => {
       repo.upsertContact({ jid: JID, pushName: 'Ana' })
       ins('c1', NOW - 50 * H, false, 'Segue o comprovante')

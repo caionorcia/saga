@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Contact, ContactKind } from '../../../shared/api'
 import { alertSeverity } from '../../../shared/triage'
+import { feedbackErrorText } from '../../../shared/feedbackErrors'
 import { formatListTime, initials } from '../format'
 import { AlertChips, WaitBadge } from './Alerts'
 import { NoReplyDialog, NoReplyIcon, THANKS, Toast } from './AlertFeedback'
@@ -244,14 +245,21 @@ export function ContactList({ selected, onSelect, request, onOpenHit }: Props) {
     setNoReplyFor(null)
     setRemoved((r) => new Set(r).add(c.jid))
     setToast((t) => ({ text: THANKS, seq: (t?.seq ?? 0) + 1 }))
-    window.saga.setNeedsReply(c.jid, false, reason).catch(() => {
-      setRemoved((r) => {
-        const n = new Set(r)
-        n.delete(c.jid)
-        return n
+    window.saga
+      .setNeedsReply(c.jid, false, reason)
+      .then((r) => {
+        // v0.12.2: salvo, mas a lista estava desatualizada (ex.: "Essa conversa já foi respondida")
+        if (r?.note) setToast((t) => ({ text: r.note!, seq: (t?.seq ?? 0) + 1 }))
       })
-      setToast((t) => ({ text: 'Não foi possível salvar. Tente de novo.', seq: (t?.seq ?? 0) + 1 }))
-    })
+      .catch((e: unknown) => {
+        setRemoved((r) => {
+          const n = new Set(r)
+          n.delete(c.jid)
+          return n
+        })
+        // v0.12.2: o motivo de verdade, não o genérico
+        setToast((t) => ({ text: feedbackErrorText(e), seq: (t?.seq ?? 0) + 1 }))
+      })
   }
 
   useEffect(() => {

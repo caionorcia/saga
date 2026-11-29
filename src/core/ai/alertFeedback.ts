@@ -18,8 +18,9 @@ import {
   type RateReason,
   type Verdict
 } from '../../shared/feedback'
+import { ALERT_GONE_NOTE, ALERT_RESOLVED_SAVED_NOTE, codedMessage, type FeedbackErrorCode } from '../../shared/feedbackErrors'
 import { render } from './prompt'
-import { replyCsvDetail, replyQuality, setNeedsReply } from './needsReply'
+import { replyCsvDetail, replyQuality, setNeedsReply, type FeedbackOutcome } from './needsReply'
 
 /** exemplos no prompt do classify */
 export const EXAMPLES_MAX = 6
@@ -57,27 +58,38 @@ export function contextFor(repo: Repo, jid: string, msgId: string | null): strin
   return text.length > CONTEXT_TEXT_MAX ? text.slice(-CONTEXT_TEXT_MAX) : text
 }
 
+/** v0.12.2: a mensagem começa com o código ("[no_reason] falta o motivo"), que atravessa o IPC. */
 export class FeedbackError extends Error {
-  constructor(message: string) {
-    super(message)
+  readonly code: FeedbackErrorCode
+  constructor(code: FeedbackErrorCode, message: string) {
+    super(codedMessage(code, message))
     this.name = 'FeedbackError'
+    this.code = code
   }
 }
 
 /**
  * 👍 ou 👎 num alerta. 👍: o alerta continua até ser resolvido. 👎: grava o motivo, resolve o alerta e, se o mentor
  * escolheu o tipo certo, cria esse alerta (marcado como dele). Mudar de ideia atualiza a mesma avaliação.
- * Devolve `true` se os alertas ativos mudaram.
+ * v0.12.2: a tela pode mostrar um alerta que a varredura ou a IA já resolveu ou trocou: vale o alerta ativo do mesmo
+ * tipo na conversa; sem ele, a avaliação é guardada e o mentor é avisado ("já tinha sido resolvido").
+ * `changed`: os alertas ativos mudaram.
  */
-export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', reason?: RateReason): boolean {
-  const a = repo.getAlert(alertId)
-  if (!a) throw new FeedbackError('alerta não encontrado')
+export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', reason?: RateReason): FeedbackOutcome {
+  let a = repo.getAlert(alertId)
+  if (!a) return { changed: false, note: ALERT_GONE_NOTE }
+  if (a.dismissedAt !== null) {
+    const kind = a.kind
+    const now = repo.listAlerts(a.jid).find((x) => x.kind === kind && x.id !== alertId)
+    if (now) a = repo.getAlert(now.id) ?? a
+  }
   if (a.kind === 'esperando') {
     // "esperando" é a regra do "Para responder": 👍 = precisa mesmo responder; o 👎 é "Não precisa responder" (setNeedsReply)
-    if (verdict === 'down') throw new FeedbackError('use "Não precisa responder" para o alerta "esperando"')
+    if (verdict === 'down') throw new FeedbackError('esperando_down', 'use "Não precisa responder" para o alerta "esperando"')
     return setNeedsReply(repo, a.jid, true, undefined, a.id)
   }
-  if (verdict === 'down' && !reason) throw new FeedbackError('falta o motivo')
+  if (verdict === 'down' && !reason) throw new FeedbackError('no_reason', 'falta o motivo')
+  const stale = a.dismissedAt !== null
   const correctKind = verdict === 'down' && reason?.code === 'tipo_errado' && reason.correctKind && reason.correctKind !== a.kind ? reason.correctKind : null
   repo.saveFeedback({
     alertId: a.id,
@@ -92,7 +104,8 @@ export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', r
     detail: a.detail,
     model: a.model
   })
-  if (verdict === 'up') return false
+  const note = stale ? ALERT_RESOLVED_SAVED_NOTE : null
+  if (verdict === 'up') return { changed: false, note }
   let changed = repo.dismissAlertById(a.id)
   if (correctKind) {
     changed =
@@ -105,13 +118,13 @@ export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', r
         contextText: a.contextText
       }) || changed
   }
-  return changed
+  return { changed, note }
 }
 
 /** "Faltou um alerta?": grava o exemplo (verdict 'missed') e cria o alerta, marcado como do mentor. */
-export function reportMissedAlert(repo: Repo, jid: string, kind: AlertKind, msgId: string | null, text: string | null): boolean {
-  if (!AI_ALERT_KINDS.includes(kind)) throw new FeedbackError('tipo de alerta inválido')
-  if (msgId !== null && repo.getMessage(msgId)?.jid !== jid) throw new FeedbackError('mensagem não encontrada')
+export function reportMissedAlert(repo: Repo, jid: string, kind: AlertKind, msgId: string | null, text: string | null): FeedbackOutcome {
+  if (!AI_ALERT_KINDS.includes(kind)) throw new FeedbackError('invalid_kind', 'tipo de alerta inválido')
+  if (msgId !== null && repo.getMessage(msgId)?.jid !== jid) throw new FeedbackError('message_not_found', 'mensagem não encontrada')
   const note = clean(text)
   repo.saveFeedback({
     alertId: null,
@@ -126,8 +139,8 @@ export function reportMissedAlert(repo: Repo, jid: string, kind: AlertKind, msgI
     detail: '',
     model: null
   })
-  if (repo.listAlerts(jid).some((a) => a.kind === kind)) return false
-  return repo.upsertAlert({ jid, kind, detail: note?.slice(0, 120) ?? USER_ALERT_DETAIL, msgId, source: 'user' })
+  if (repo.listAlerts(jid).some((a) => a.kind === kind)) return { changed: false, note: null }
+  return { changed: repo.upsertAlert({ jid, kind, detail: note?.slice(0, 120) ?? USER_ALERT_DETAIL, msgId, source: 'user' }), note: null }
 }
 
 /** Serve de exemplo? "Já foi resolvido" não diz nada sobre a mensagem (o mentor resolveu por outro caminho). */

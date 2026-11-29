@@ -290,6 +290,10 @@ function main(): void {
         console.warn(`[saga] IPC recusado: ${detail}`)
         repo.logEvent('ipc_refused', detail)
       },
+      onInvalidArgs: (method) => {
+        // só o método (os argumentos podem trazer texto de mensagens)
+        repo.logEvent('ipc_invalid_args', method)
+      },
       onSettingsSaved: () => {
         const s = settings.get()
         applyLoginItem(s.startWithWindows)

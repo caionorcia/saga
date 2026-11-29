@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Alert, AlertKind, Analysis, Contact, MessageView, ReplyDecision, ReplyReason } from '../../../shared/api'
+import type { Alert, AlertKind, Analysis, Contact, FeedbackResult, MessageView, ReplyDecision, ReplyReason } from '../../../shared/api'
+import { feedbackErrorText } from '../../../shared/feedbackErrors'
 import { alertChipLabel, formatDay, formatDayHeading, formatDuration, formatTime, initials, sameDay } from '../format'
 import { AlertIcon } from './Alerts'
 import { MissedAlertDialog, NoReplyDialog, NoReplyIcon, RateDownDialog, THANKS, Toast } from './AlertFeedback'
@@ -159,7 +160,12 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
   }, [focusMessage?.seq, messages])
 
   const thank = (text = THANKS) => setToast((t) => ({ text, seq: (t?.seq ?? 0) + 1 }))
-  const failed = () => thank('Não foi possível salvar a avaliação. Tente de novo.')
+  /** v0.12.2: o motivo de verdade (o processo principal manda um código; a tela já é atualizada por ele) */
+  const failed = (e: unknown) => thank(feedbackErrorText(e))
+  /** salvo, mas a tela estava desatualizada (ex.: "Essa conversa já foi respondida"): o aviso no lugar do obrigado */
+  const saved = (r: FeedbackResult | void) => {
+    if (r?.note) thank(r.note)
+  }
   const mark = (id: number, v: 'up' | 'down' | null) =>
     setRated((m) => {
       const n = new Map(m)
@@ -170,10 +176,13 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
   const rateUp = (a: Alert) => {
     mark(a.id, 'up')
     thank()
-    window.saga.rateAlert(a.id, 'up').catch(() => {
-      mark(a.id, null)
-      failed()
-    })
+    window.saga
+      .rateAlert(a.id, 'up')
+      .then(saved)
+      .catch((e: unknown) => {
+        mark(a.id, null)
+        failed(e)
+      })
   }
   // a lista voltou do processo principal: vale a decisão de lá
   const decisionKey = JSON.stringify([contact.lastTs, contact.replyDecision])
@@ -187,29 +196,38 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
     setReplyLocal({ needed: false, by: 'user', reason: null })
     if (alertId !== null) mark(alertId, 'down')
     thank()
-    window.saga.setNeedsReply(jid, false, reason).catch(() => {
-      setReplyLocal(prev)
-      if (alertId !== null) mark(alertId, null)
-      failed()
-    })
+    window.saga
+      .setNeedsReply(jid, false, reason)
+      .then(saved)
+      .catch((e: unknown) => {
+        setReplyLocal(prev)
+        if (alertId !== null) mark(alertId, null)
+        failed(e)
+      })
   }
   const restoreReply = () => {
     const prev = replyLocal
     setReplyLocal({ needed: true, by: 'user', reason: null })
     thank()
-    window.saga.setNeedsReply(jid, true).catch(() => {
-      setReplyLocal(prev)
-      failed()
-    })
+    window.saga
+      .setNeedsReply(jid, true)
+      .then(saved)
+      .catch((e: unknown) => {
+        setReplyLocal(prev)
+        failed(e)
+      })
   }
   const confirmNoReply = () => {
     const prev = replyLocal
     setReplyLocal({ needed: false, by: 'user', reason: null })
     thank()
-    window.saga.confirmNoReply(jid).catch(() => {
-      setReplyLocal(prev)
-      failed()
-    })
+    window.saga
+      .confirmNoReply(jid)
+      .then(saved)
+      .catch((e: unknown) => {
+        setReplyLocal(prev)
+        failed(e)
+      })
   }
 
   const shownAlerts = alerts
@@ -265,6 +283,7 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
         <AlertBar
           alerts={shownAlerts}
           waitingSince={contact.waitingSince}
+          canRateWaiting={contact.awaitingReply}
           canShow={(id) => !!messages?.some((m) => m.id === id)}
           onShow={showMessage}
           onDismiss={onDismissAlert}
@@ -282,10 +301,13 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
             setDownFor(null)
             mark(a.id, 'down')
             thank()
-            window.saga.rateAlert(a.id, 'down', reason).catch(() => {
-              mark(a.id, null)
-              failed()
-            })
+            window.saga
+              .rateAlert(a.id, 'down', reason)
+              .then(saved)
+              .catch((e: unknown) => {
+                mark(a.id, null)
+                failed(e)
+              })
           }}
         />
       )}
@@ -299,7 +321,7 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
           onSave={(kind, msgId, text) => {
             setMissedOpen(false)
             thank()
-            window.saga.reportMissedAlert(jid, kind, msgId, text).catch(failed)
+            window.saga.reportMissedAlert(jid, kind, msgId, text).then(saved).catch(failed)
           }}
         />
       )}
@@ -386,6 +408,7 @@ function senderColor(key: string): string {
 function AlertBar({
   alerts,
   waitingSince,
+  canRateWaiting,
   canShow,
   onShow,
   onDismiss,
@@ -394,6 +417,8 @@ function AlertBar({
 }: {
   alerts: Alert[]
   waitingSince: number | null
+  /** v0.12.2: a conversa espera resposta? Se não (você ou a equipe já respondeu), o "esperando" só tem "Resolver" */
+  canRateWaiting: boolean
   canShow: (id: string) => boolean
   onShow: (id: string) => void
   onDismiss?: (kind: AlertKind) => void
@@ -432,27 +457,29 @@ function AlertBar({
               ) : (
                 <span className="alert-main">{body}</span>
               )}
-              <span className="alert-rate" role="group" aria-label={`Avaliar o alerta ${label}`}>
-                <button
-                  type="button"
-                  className={`rate-btn${a.rating === 'up' ? ' is-on' : ''}`}
-                  aria-label="Alerta correto"
-                  aria-pressed={a.rating === 'up'}
-                  title={a.kind === 'esperando' ? 'Certo: precisa mesmo de resposta' : 'O alerta está certo'}
-                  onClick={() => a.rating !== 'up' && onRateUp(a)}
-                >
-                  <span aria-hidden="true">👍</span>
-                </button>
-                <button
-                  type="button"
-                  className="rate-btn"
-                  aria-label="Alerta errado"
-                  title={a.kind === 'esperando' ? 'Errado: esta conversa não precisa de resposta' : 'O alerta está errado: conte o porquê'}
-                  onClick={() => onRateDown(a)}
-                >
-                  <span aria-hidden="true">👎</span>
-                </button>
-              </span>
+              {(a.kind !== 'esperando' || canRateWaiting) && (
+                <span className="alert-rate" role="group" aria-label={`Avaliar o alerta ${label}`}>
+                  <button
+                    type="button"
+                    className={`rate-btn${a.rating === 'up' ? ' is-on' : ''}`}
+                    aria-label="Alerta correto"
+                    aria-pressed={a.rating === 'up'}
+                    title={a.kind === 'esperando' ? 'Certo: precisa mesmo de resposta' : 'O alerta está certo'}
+                    onClick={() => a.rating !== 'up' && onRateUp(a)}
+                  >
+                    <span aria-hidden="true">👍</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="rate-btn"
+                    aria-label="Alerta errado"
+                    title={a.kind === 'esperando' ? 'Errado: esta conversa não precisa de resposta' : 'O alerta está errado: conte o porquê'}
+                    onClick={() => onRateDown(a)}
+                  >
+                    <span aria-hidden="true">👎</span>
+                  </button>
+                </span>
+              )}
               {a.source === 'user' && <span className="alert-by-you muted small">marcado por você</span>}
               {onDismiss && (
                 <button
