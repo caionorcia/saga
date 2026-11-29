@@ -105,6 +105,8 @@ export interface FakeOptions {
   convo?: 'draft' | 'needs'
   /** v0.11.0: Copiloto ligado com três grupos da mentoria escolhidos e o resultado da conferência de hoje; padrão: nenhum */
   membership?: boolean
+  /** v0.12.0: Copiloto ligado com um grupo tirado do Copiloto à mão; padrão: nenhum */
+  excluded?: boolean
 }
 
 const EXTRA_SUGGESTION = 'Combinado! Qualquer coisa me avisa por aqui.'
@@ -568,7 +570,9 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     lastErrorAt: null,
     authFailed: false,
     rosterSize: 0,
+    teamSize: 0,
     rosterAt: null,
+    excludedGroups: [],
     chats: 0,
     autoFollowups: false,
     groupRepair: null,
@@ -588,7 +592,8 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     { jid: '120363000000000103@g.us', name: 'Avisos da Turma', kind: 'group' },
     { jid: '120363000000000104@g.us', name: 'Dúvidas de tráfego pago', kind: 'group' },
     { jid: '120363000000000105@g.us', name: 'Turma de lançamento', kind: 'group' },
-    { jid: '120363000000000106@g.us', name: 'Comunidade Avançada', kind: 'community' }
+    { jid: '120363000000000106@g.us', name: 'Comunidade Avançada', kind: 'community' },
+    { jid: '120363000000000107@g.us', name: 'Equipe interna (exemplo)', kind: 'group' }
   ]
   if (opts.membership) {
     Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, lastSentAt: now - 60_000 })
@@ -604,6 +609,10 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       Object.assign(s, { jid: p.jid, name: membershipGroups.find((g) => g.jid === p.jid)?.name ?? null, last: p.last })
     }
     copiloto.membership.lastAttemptAt = at
+  }
+  if (opts.excluded) {
+    Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, teamSize: 6, rosterAt: now, chats: 5, lastSentAt: now - 60_000 })
+    copiloto.excludedGroups = [{ jid: '120363000000000107@g.us', name: 'Equipe interna (exemplo)' }]
   }
   if (opts.oldHistory) {
     for (const c of demo) for (const m of c.messages) if (m.kind === 'audio' && m.transcriptStatus === null && m.ts < now - 30 * 86_400_000) onDemand.add(m.id)
@@ -1017,7 +1026,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       if (patch.password !== undefined) backup.auto.hasPassword = !!patch.password
       return structuredClone(backup)
     },
-    copilotoStatus: async () => ({ ...copiloto, membership: structuredClone(copiloto.membership) }),
+    copilotoStatus: async () => ({ ...copiloto, excludedGroups: copiloto.excludedGroups.map((g) => ({ ...g })), membership: structuredClone(copiloto.membership) }),
     copilotoSave: async (patch) => {
       record('copilotoSave', [patch], undefined)
       if (patch.url !== undefined) {
@@ -1030,6 +1039,11 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         Object.assign(copiloto, { enabled: true, rosterSize: 24, rosterAt: now, chats: 5, pending: 37, lastSentAt: now - 60_000 })
       } else if (patch.enabled === false) Object.assign(copiloto, { enabled: false, pending: 0, chats: 0, lastError: null, lastErrorAt: null })
       if (patch.autoFollowups !== undefined) copiloto.autoFollowups = patch.autoFollowups
+      if (patch.excludeGroup) {
+        const { jid, excluded } = patch.excludeGroup
+        copiloto.excludedGroups = copiloto.excludedGroups.filter((g) => g.jid !== jid)
+        if (excluded) copiloto.excludedGroups.push({ jid, name: membershipGroups.find((g) => g.jid === jid)?.name ?? 'Grupo sem nome' })
+      }
       if (patch.followupTest !== undefined) copiloto.followupTestUntil = patch.followupTest ? Date.now() + CONVO_TEST.durationMs : null
       applyAuto()
       notifyFollowups()
@@ -1191,7 +1205,7 @@ export async function installFakeSaga(): Promise<void> {
   if (patch.conn === 'waiting_retry' && patch.retryAt === undefined) patch.retryAt = Date.now() + 2 * 60_000
   const t = params.get('theme')
   const theme = t === 'light' || t === 'dark' || t === 'system' ? t : undefined
-  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
+  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
   window.saga = ctl.api
   window.__sagaFake = ctl
 }

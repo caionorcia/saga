@@ -123,6 +123,11 @@ export class CopilotoRepo {
     return Number(res.changes)
   }
 
+  /** v0.12.0: tira da fila os pendentes desta conversa (grupo excluído à mão). Devolve quantos. */
+  dropPendingOf(jid: string): number {
+    return Number(this.db.prepare("DELETE FROM copiloto_outbox WHERE status = 'pending' AND jid = ?").run(jid).changes)
+  }
+
   /** Esquece os eventos já aceitos há mais de `before` (só a impressão deles fica aqui). */
   pruneDone(before: number): void {
     this.db.prepare("DELETE FROM copiloto_outbox WHERE status <> 'pending' AND updated_at < ?").run(before)
@@ -352,9 +357,15 @@ export class CopilotoRepo {
     }
   }
 
-  /** A mensagem mais nova do contato (não do mentor) na conversa. */
+  /** A mensagem mais nova do contato (não do mentor; v0.12.0: num grupo, nem da equipe da Saga) na conversa. */
   lastInbound(jid: string): { id: string; ts: number } | null {
-    const r = this.db.prepare('SELECT id, ts FROM messages WHERE jid = ? AND from_me = 0 ORDER BY ts DESC, rowid DESC LIMIT 1').get(jid) as Row | undefined
+    const r = this.db
+      .prepare(
+        `SELECT id, ts FROM messages WHERE jid = ?1 AND from_me = 0
+            AND NOT (jid LIKE '%@g.us' AND (sender_jid IN (SELECT jid FROM team_jids) OR sender_pn IN (SELECT jid FROM team_jids)))
+          ORDER BY ts DESC, rowid DESC LIMIT 1`
+      )
+      .get(jid) as Row | undefined
     return r ? { id: r.id, ts: r.ts } : null
   }
 

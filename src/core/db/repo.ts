@@ -152,7 +152,15 @@ export interface MessageRow {
   mentionsMe: boolean
   /** v0.4.0, só nas do contato: a chave original no WhatsApp (JSON `{ remoteJid, id, participant? }`) */
   waKeyJson?: string | null
+  /**
+   * v0.12.0 (contrato v1.5), grupo: quem mandou é da equipe da Saga (`team_phones` do roster). Conta do lado do mentor
+   * ("Para responder", alertas, IA), mas não é do mentor: nunca é eco de envio nem conta para o "nunca duas vezes".
+   */
+  fromTeam?: boolean
 }
+
+/** v0.12.0: a mensagem é do lado do mentor (dele ou, num grupo, de alguém da equipe da Saga). */
+export const mentorSide = (m: Pick<MessageRow, 'fromMe' | 'fromTeam'>): boolean => m.fromMe || m.fromTeam === true
 
 export interface AnalysisRow {
   jid: string
@@ -315,11 +323,30 @@ function decisionOf(r: Row, group: GroupAnswer | null): ReplyDecision | null {
   return { needed: app, by: (r.rc_app_source ?? 'ai') as ReplyDecisionSource, reason: r.rc_app_reason ?? null }
 }
 
-/** SQL: a primeira mensagem do contato depois da última do mentor na conversa `cjid` (só quando ele falou por último). */
+/**
+ * SQL: a mensagem de `alias` é de alguém da equipe da Saga (v0.12.0, só em grupo: `team_jids`, pelos `team_phones` do
+ * roster). Conta do lado do mentor no "Para responder".
+ */
+const TEAM_MSG_SQL = (alias: string) =>
+  `(${alias}.from_me = 0 AND ${alias}.jid LIKE '%@g.us' AND (${alias}.sender_jid IN (SELECT jid FROM team_jids) OR ${alias}.sender_pn IN (SELECT jid FROM team_jids)))`
+
+/**
+ * SQL: o horário da última mensagem do lado do mentor na conversa `cjid` (dele ou, num grupo, da equipe), ou -1. A da
+ * equipe pelos índices do remetente (a tabela da equipe é pequena), sem varrer as mensagens do grupo.
+ */
+const LAST_MINE_SQL = (cjid: string) => `MAX(
+  COALESCE((SELECT MAX(me.ts) FROM messages me WHERE me.jid = ${cjid} AND me.from_me = 1), -1),
+  COALESCE((SELECT MAX(tm.ts) FROM team_jids tj JOIN messages tm ON tm.sender_jid = tj.jid AND tm.jid = ${cjid} WHERE tm.from_me = 0), -1),
+  COALESCE((SELECT MAX(tp.ts) FROM team_jids tj JOIN messages tp ON tp.sender_pn = tj.jid AND tp.jid = ${cjid} WHERE tp.from_me = 0), -1))`
+
+/**
+ * SQL: a primeira mensagem do contato depois da última do mentor na conversa `cjid` (só quando ele falou por último).
+ * v0.12.0: num grupo, a da equipe conta como do mentor.
+ */
 const WAITING_SINCE_SQL = (cjid: string) => `(
   SELECT MIN(w.ts) FROM messages w
    WHERE w.jid = ${cjid} AND w.from_me = 0
-     AND w.ts > COALESCE((SELECT MAX(me.ts) FROM messages me WHERE me.jid = ${cjid} AND me.from_me = 1), -1))`
+     AND w.ts > ${LAST_MINE_SQL(cjid)})`
 
 export { GROUP_ANSWER_MAX_MEMBERS }
 
@@ -381,7 +408,9 @@ function parseStrings(json: string | null | undefined): string[] {
   }
 }
 
-function toMessage(r: Row): MessageRow {
+function toMessage(r: Row, team?: ReadonlySet<string>): MessageRow {
+  const fromTeam =
+    !!team && team.size > 0 && r.from_me !== 1 && typeof r.jid === 'string' && r.jid.endsWith('@g.us') && (team.has(r.sender_jid) || team.has(r.sender_pn))
   return {
     id: r.id,
     jid: r.jid,
@@ -401,7 +430,8 @@ function toMessage(r: Row): MessageRow {
       ? (r.s_custom ?? (r.s_rank >= NAME_RANK.profile ? r.s_push : null) ?? r.sender_name ?? r.s_push ?? formatPhone(r.sender_pn ?? r.sender_jid))
       : null,
     mentionsMe: r.mentions_me === 1,
-    waKeyJson: r.wa_key_json ?? null
+    waKeyJson: r.wa_key_json ?? null,
+    ...(fromTeam ? { fromTeam: true } : {})
   }
 }
 
@@ -479,6 +509,52 @@ export class Repo {
     this.copiloto = new CopilotoRepo(db, clock)
     this.followups = new FollowupRepo(db, clock)
     this.convos = new ConvoRepo(db, clock)
+  }
+
+  // --- equipe da Saga (v0.12.0, contrato v1.5) ---
+
+  private teamCache: Set<string> | null = null
+
+  private toMsg(r: Row): MessageRow {
+    return toMessage(r, this.teamJids())
+  }
+
+  /** Os JIDs de pessoa (telefone e @lid) da equipe da Saga neste computador (`team_jids`). */
+  teamJids(): ReadonlySet<string> {
+    this.teamCache ??= new Set((this.db.prepare('SELECT jid FROM team_jids').all() as Row[]).map((r) => r.jid as string))
+    return this.teamCache
+  }
+
+  /** Troca a lista da equipe (recalculada pela integração). `true` se mudou. */
+  setTeamJids(jids: Iterable<string>): boolean {
+    const next = new Set(jids)
+    const cur = this.teamJids()
+    if (next.size === cur.size && [...next].every((j) => cur.has(j))) return false
+    this.db.exec('BEGIN')
+    try {
+      this.db.exec('DELETE FROM team_jids')
+      const ins = this.db.prepare('INSERT OR IGNORE INTO team_jids(jid) VALUES (?)')
+      for (const j of next) ins.run(j)
+      this.db.exec('COMMIT')
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+    this.teamCache = next
+    return true
+  }
+
+  /** Os JIDs de pessoa que aparecem em grupos (participantes, remetentes) e nos pares @lid → telefone: candidatos à equipe. */
+  groupPersonJids(): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT member_jid AS j FROM group_members
+           UNION SELECT sender_jid FROM messages WHERE sender_jid IS NOT NULL AND from_me = 0 AND jid LIKE '%@g.us'
+           UNION SELECT sender_pn FROM messages WHERE sender_pn IS NOT NULL AND from_me = 0 AND jid LIKE '%@g.us'`
+        )
+        .all() as Row[]
+    ).map((r) => r.j as string)
   }
 
   // --- contatos ---
@@ -576,8 +652,9 @@ export class Repo {
       .prepare(
         `WITH base AS MATERIALIZED (
            SELECT c.jid, c.push_name, c.custom_name, c.hidden, c.notes, c.is_group,
-                  l.id AS last_id, l.ts AS last_ts, l.from_me AS last_from_me,
-                  CASE WHEN l.from_me = 0 THEN ${WAITING_SINCE_SQL('c.jid')} END AS waiting_since
+                  l.id AS last_id, l.ts AS last_ts,
+                  CASE WHEN l.from_me = 1 OR ${TEAM_MSG_SQL('l')} THEN 1 ELSE 0 END AS last_from_me,
+                  CASE WHEN l.from_me = 0 AND NOT ${TEAM_MSG_SQL('l')} THEN ${WAITING_SINCE_SQL('c.jid')} END AS waiting_since
              FROM contacts c
              LEFT JOIN messages l ON l.id = (
                SELECT id FROM messages WHERE jid = c.jid ORDER BY ts DESC, rowid DESC LIMIT 1)
@@ -655,7 +732,7 @@ export class Repo {
            SELECT c.jid, c.is_group, l.id AS last_id, ${WAITING_SINCE_SQL('c.jid')} AS waiting_since
              FROM contacts c
              JOIN messages l ON l.id = (SELECT id FROM messages WHERE jid = c.jid ORDER BY ts DESC, rowid DESC LIMIT 1)
-            WHERE c.hidden = 0 AND +l.from_me = 0 AND +l.ts >= ?1)
+            WHERE c.hidden = 0 AND +l.from_me = 0 AND +l.ts >= ?1 AND NOT ${TEAM_MSG_SQL('l')})
          SELECT
            (SELECT COUNT(*) FROM base b
               LEFT JOIN reply_checks rc ON rc.jid = b.jid AND rc.msg_id = b.last_id
@@ -1141,7 +1218,7 @@ export class Repo {
           WHERE m.jid = ? ORDER BY m.ts DESC, m.rowid DESC LIMIT 1`
       )
       .get(jid) as Row | undefined
-    return r ? toMessage(r) : null
+    return r ? this.toMsg(r) : null
   }
 
   /**
@@ -1153,11 +1230,11 @@ export class Repo {
       .prepare(
         `SELECT m.*, ${SENDER_COLS} FROM messages m LEFT JOIN contacts sc ON sc.jid = COALESCE(m.sender_pn, m.sender_jid)
           WHERE m.jid = ?1 AND m.from_me = 0
-            AND m.ts > COALESCE((SELECT MAX(me.ts) FROM messages me WHERE me.jid = ?1 AND me.from_me = 1), -1)
+            AND m.ts > ${LAST_MINE_SQL('?1')}
           ORDER BY m.ts DESC, m.rowid DESC LIMIT ?2`
       )
       .all(jid, limit + 1) as Row[]
-    return { messages: rows.slice(0, limit).map(toMessage).reverse(), more: rows.length > limit }
+    return { messages: rows.slice(0, limit).map((r) => this.toMsg(r)).reverse(), more: rows.length > limit }
   }
 
   /** Grava a avaliação; uma por conversa e mensagem (mudar de ideia atualiza a mesma linha). Devolve o id. */
@@ -1253,7 +1330,7 @@ export class Repo {
          ORDER BY m.ts ASC, m.rid ASC`
       )
       .all(jid, limit ?? -1) as Row[]
-    return rows.map(toMessage)
+    return rows.map((r) => this.toMsg(r))
   }
 
   /**
@@ -1323,7 +1400,7 @@ export class Repo {
     const r = this.db
       .prepare(`SELECT m.*, ${SENDER_COLS} FROM messages m LEFT JOIN contacts sc ON sc.jid = COALESCE(m.sender_pn, m.sender_jid) WHERE m.id = ?`)
       .get(id) as Row | undefined
-    return r ? toMessage(r) : null
+    return r ? this.toMsg(r) : null
   }
 
   setAudioPath(id: string, path: string): void {
@@ -1362,7 +1439,7 @@ export class Repo {
         )
         .all(match, f.kind, f.sinceTs, f.audioOnly ? 1 : 0, f.jid, limit) as Row[]
       return rows.map((r) => ({
-        message: toMessage(r),
+        message: this.toMsg(r),
         contactName: r.c_custom ?? r.c_push ?? (r.c_group === 1 ? UNNAMED_GROUP : formatPhone(r.jid)),
         isGroup: r.c_group === 1,
         rank: r.rank
@@ -1419,7 +1496,7 @@ export class Repo {
           ? rows.length
           : ((this.db.prepare(`SELECT COUNT(*) AS n FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid ${where}`).get(expr, list, fromTs, toTs) as Row)
               .n as number)
-      return { rows: rows.map(toMessage), total }
+      return { rows: rows.map((r) => this.toMsg(r)), total }
     } catch {
       return { rows: [], total: 0 }
     }

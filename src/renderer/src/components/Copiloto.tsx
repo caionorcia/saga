@@ -4,6 +4,7 @@ import { COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isC
 import { formatDay, formatTime } from '../format'
 import { Group, Info } from './SettingsParts'
 import { MentorGroups } from './MentorGroups'
+import { ExcludedGroups } from './ExcludedGroups'
 
 const when = (ts: number) => `${formatDay(ts)}, ${formatTime(ts)}`
 const POLL_MS = 5_000
@@ -312,6 +313,7 @@ export function CopilotoSection() {
       </section>
 
       <MentorGroups view={st.membership} enabled={st.enabled && !st.authFailed} onView={(membership) => setSt((cur) => (cur ? { ...cur, membership } : cur))} />
+      <ExcludedGroups excluded={st.excludedGroups} enabled={st.enabled} onStatus={setSt} />
     </Group>
   )
 }

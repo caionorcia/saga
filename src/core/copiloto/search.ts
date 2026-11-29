@@ -137,17 +137,24 @@ function hashed(phone: string | null, hashes: ReadonlySet<string>): boolean {
  * As conversas do mentorado neste computador: individuais pelo telefone, grupos por algum participante, e as de
  * `chat_keys`. `phoneOf`: o telefone normalizado de um JID (telefone ou @lid já mapeado), ou null.
  */
-export function resolveSearchChats(repo: Repo, s: Pick<PendingSearch, 'phoneHashes' | 'chatKeys'>, phoneOf: (jid: string) => string | null): string[] {
+export function resolveSearchChats(
+  repo: Repo,
+  s: Pick<PendingSearch, 'phoneHashes' | 'chatKeys'>,
+  phoneOf: (jid: string) => string | null,
+  groupAllowed: (jid: string) => boolean = () => true
+): string[] {
   const hashes = new Set(s.phoneHashes)
   const keys = new Set(s.chatKeys)
   const out = new Set<string>()
   for (const c of repo.copiloto.listChats()) {
+    // v0.12.0: grupo só da equipe ou tirado do Copiloto à mão nunca entra na busca
+    if (c.isGroup && !groupAllowed(c.jid)) continue
     if (keys.has(chatKey(c.jid))) out.add(c.jid)
     else if (!c.isGroup && hashed(phoneOf(c.jid), hashes)) out.add(c.jid)
   }
   if (hashes.size > 0) {
     for (const g of repo.copiloto.groupJids()) {
-      if (out.has(g)) continue
+      if (out.has(g) || !groupAllowed(g)) continue
       if (repo.copiloto.groupParticipants(g).some((p) => hashed(phoneOf(p), hashes))) out.add(g)
     }
   }
@@ -174,6 +181,10 @@ export interface SearchContext {
   phoneOf: (jid: string) => string | null
   /** hashes da lista de mentorados (vazio se ainda não chegou) */
   roster: ReadonlySet<string>
+  /** v0.12.0 (contrato v1.5): hashes da equipe da Saga (`team_phones`); quem está nela aparece como `mentor` */
+  team?: ReadonlySet<string>
+  /** v0.12.0: o grupo pode entrar na busca (é de mentorado e não foi tirado do Copiloto); ausente = todos */
+  groupAllowed?: (jid: string) => boolean
 }
 
 /**
@@ -184,14 +195,17 @@ export function runCopilotoSearch(repo: Repo, s: PendingSearch, ctx: SearchConte
   const base = { version: 1 as const, action: 'search_result' as const, id: s.id }
   if (s.invalid) return { ...base, status: 'error', results: [], total_found: 0, truncated: false, error: s.invalid }
   try {
-    const jids = resolveSearchChats(repo, s, ctx.phoneOf)
+    const jids = resolveSearchChats(repo, s, ctx.phoneOf, ctx.groupAllowed)
     const parsed = parseQuery(s.query.slice(0, COPILOTO_SEARCH_LIMITS.queryChars))
     if (jids.length === 0 || isEmptyQuery(parsed)) return { ...base, status: 'done', results: [], total_found: 0, truncated: false, error: null }
     const L = COPILOTO_SEARCH_LIMITS
     let found = repo.searchInChats(toFtsMatch(parsed, 'and'), jids, s.from, s.to, L.maxResults)
     if (found.total === 0 && parsed.prefixes.length + parsed.phrases.length > 1) found = repo.searchInChats(toFtsMatch(parsed, 'or'), jids, s.from, s.to, L.maxResults)
     const target = new Set(s.phoneHashes)
-    const isMentee = (phone: string | null) => hashed(phone, target) || hashed(phone, ctx.roster)
+    const team = ctx.team ?? new Set<string>()
+    const isTeam = (phone: string | null) => team.size > 0 && hashed(phone, team)
+    // v0.12.0: um telefone nas duas listas é da equipe
+    const isMentee = (phone: string | null) => !isTeam(phone) && (hashed(phone, target) || hashed(phone, ctx.roster))
     const chats = new Map<string, SearchHitOut['chat']>()
     const chatOf = (jid: string): SearchHitOut['chat'] => {
       let c = chats.get(jid)
@@ -213,7 +227,9 @@ export function runCopilotoSearch(repo: Repo, s: PendingSearch, ctx: SearchConte
       } else {
         // v0.10.1: o telefone de quem mandou quando conhecido (o @lid sozinho nunca casa com o roster)
         const who = senderOf(m)
-        sender = who && isMentee(ctx.phoneOf(who)) ? 'mentorado' : 'outro'
+        const phone = who ? ctx.phoneOf(who) : null
+        // v0.12.0 (contrato v1.5): alguém da equipe da Saga responde como o mentor (`mentor`, com o nome dele)
+        sender = isTeam(phone) ? 'mentor' : isMentee(phone) ? 'mentorado' : 'outro'
         senderName = safeName(who ? repo.copiloto.rawName(who) : null) ?? safeName(m.senderName)
       }
       return {

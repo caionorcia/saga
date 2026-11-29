@@ -6,7 +6,7 @@
  * - 200: cada evento do lote está concluído, seja qual for o status dele. 400: o lote inteiro fica inválido.
  * - 401: para tudo e mostra "Código do Copiloto inválido". 429, 5xx, rede: espera crescente de 1 min até 30 min.
  * - Roster (telefones dos mentorados, em hash) ao ligar e a cada 6 h; conversa nova de mentorado ganha a carga dos
- *   últimos 30 dias.
+ *   últimos 30 dias. v0.12.0 (contrato v1.5): com ele vêm os `team_phones` (a equipe da Saga), guardados juntos.
  * - Registro: só contagens e códigos de status. Nunca o conteúdo, telefones, o endereço ou o código.
  */
 import type { Clock } from '../clock'
@@ -28,13 +28,13 @@ import {
   type CopilotoTestResult
 } from '../../shared/copiloto'
 import { CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, emptySenderSources, senderSourcesLine, type FollowupStatus, type SenderSources } from '../../shared/copiloto'
-import { isLidJid, personJid } from '../wa/jid'
+import { isLidJid, personJid, resolvePnJid } from '../wa/jid'
 import { SEND_ACTIVE } from '../../shared/send'
 import { findSentEcho } from '../send/logic'
 import type { FollowupRow } from '../db/followupRepo'
 import { EventBuilder, serialize } from './events'
 import { PENDING_REQUEST, parsePending, resolveTarget, shortReason, type FollowupUpdate, type ParsedPending, type PendingConvo, type PendingFollowup } from './followups'
-import { generateCode, inRoster, isRosterHash, messageEventId, resolvePhone } from './identity'
+import { generateCode, isMenteePhone, isRosterHash, isTeamPhone, messageEventId, resolvePhone } from './identity'
 import { mayHaveOlder, runView, localDayStart as localDay } from '../wa/groupHistory'
 import { COPILOTO_SEARCH_LIMITS, parseSearchPending, runCopilotoSearch } from './search'
 import { GroupMembership } from './membership'
@@ -105,7 +105,14 @@ export const COPILOTO_KEYS = {
   /** v0.9.0: pesquisas do Copiloto respondidas (JSON `{day, count, lastAt}`: só contagens, nunca o texto procurado) */
   searchStats: 'copiloto.searchStats',
   /** v0.10.0: "Modo de teste dos follow-ups" ligado até (epoch ms) */
-  followupTestUntil: 'copiloto.followupTestUntil'
+  followupTestUntil: 'copiloto.followupTestUntil',
+  /**
+   * v0.12.0 (contrato v1.5): o reenvio único das mensagens de grupo dos últimos 30 dias com o remetente pelas regras da
+   * equipe (`is_mentor` + telefone + nome), mesmos ids, já rodou ('1'). Só roda com um roster que já trouxe `team_phones`.
+   */
+  teamRepairDone: 'copiloto.teamRepairV0120',
+  /** v0.12.0: os grupos que o mentor tirou do Copiloto ("Não enviar este grupo ao Copiloto"): JSON com os JIDs */
+  excludedGroups: 'copiloto.excludedGroups'
 } as const
 
 /** v0.11.2: depois de vincular por QR, o reenvio pelos remetentes espera o histórico chegar. */
@@ -145,6 +152,8 @@ export interface CopilotoSyncDeps {
   rng?: () => number
   /** v0.11.0: a consulta só de um grupo escolhido cujos participantes ainda não são conhecidos (pela fila do WhatsApp) */
   requestGroupMeta?: (groupJid: string) => void
+  /** v0.12.0: quem é da equipe neste computador mudou ("Para responder" muda: a lista de conversas busca de novo) */
+  onTeamChanged?: () => void
 }
 
 /** v0.8.1: o que o reenvio do histórico dos grupos pôs na fila (só contagens). */
@@ -153,6 +162,8 @@ export type GroupRepairResult = CopilotoGroupRepair
 interface Roster {
   at: number
   phones: string[]
+  /** v0.12.0 (contrato v1.5): os hashes da equipe; ausente = roster guardado por uma versão anterior (busca de novo) */
+  team?: string[]
 }
 
 type PostResult = { kind: 'network' } | { kind: 'http'; status: number; body: unknown }
@@ -168,7 +179,7 @@ export class CopilotoSync {
   private failures = 0
   private rosterRetryAt = 0
   private maxBatch: number = COPILOTO_LIMITS.batchEvents
-  private rosterCache: { raw: string; set: Set<string> } | null = null
+  private rosterCache: { raw: string; set: Set<string>; team: Set<string> } | null = null
   /** v0.7.0 follow-ups: próxima busca (0 = já), falhas seguidas da busca e dos relatórios */
   private followupPollAt = 0
   private followupFailures = 0
@@ -231,7 +242,53 @@ export class CopilotoSync {
     if (!senderJid) return false
     const set = this.rosterSet()
     const phone = this.phoneOf(senderJid)
-    return !!set && !!phone && inRoster(phone, set)
+    // v0.12.0: alguém da equipe nunca é mentorado (a mensagem dele não é resposta do mentorado)
+    return !!set && !!phone && isMenteePhone(phone, set, this.teamSet())
+  }
+
+  /** v0.12.0 (contrato v1.5): o remetente é da equipe da Saga (`team_phones`)? Sem roster, ninguém é. */
+  isTeamSender(senderJid: string | null): boolean {
+    if (!senderJid) return false
+    const phone = this.phoneOf(senderJid)
+    return !!phone && isTeamPhone(phone, this.teamSet())
+  }
+
+  // --- grupos excluídos à mão (v0.12.0) ---
+
+  /** Os grupos que o mentor tirou do Copiloto. */
+  excludedGroups(): Set<string> {
+    try {
+      const v = JSON.parse(this.repo.getSetting(K.excludedGroups) ?? '[]') as unknown
+      return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.endsWith('@g.us')) : [])
+    } catch {
+      return new Set()
+    }
+  }
+
+  /**
+   * "Não enviar este grupo ao Copiloto" (e o desfazer). Excluído: nada dele sai mais (os pendentes saem da fila, a carga
+   * é esquecida); voltando, a carga dos últimos 30 dias é feita de novo, com os mesmos ids. `false` se não é um grupo.
+   */
+  setGroupExcluded(jid: string, excluded: boolean): boolean {
+    if (typeof jid !== 'string' || !jid.endsWith('@g.us')) return false
+    const set = this.excludedGroups()
+    if (set.has(jid) === excluded) return true
+    if (excluded) set.add(jid)
+    else set.delete(jid)
+    this.repo.setSetting(K.excludedGroups, JSON.stringify([...set].sort()))
+    if (excluded) {
+      const dropped = this.repo.copiloto.dropPendingOf(jid)
+      this.diag('copiloto_groups', `grupo excluído à mão; pendentes removidos=${dropped}`)
+    } else this.diag('copiloto_groups', 'grupo excluído à mão voltou a ser enviado')
+    this.repo.copiloto.forgetChat(jid)
+    this.repo.logEvent('copiloto_groups', excluded ? 'um grupo foi tirado do Copiloto (Não enviar este grupo ao Copiloto)' : 'um grupo voltou a ser enviado ao Copiloto')
+    this.regroupAt = 0
+    if (this.enabled()) this.kick()
+    return true
+  }
+
+  private excludedView(): Array<{ jid: string; name: string }> {
+    return [...this.excludedGroups()].map((jid) => ({ jid, name: this.repo.copiloto.rawName(jid) ?? 'Grupo sem nome' }))
   }
 
   // --- configurações ---
@@ -317,8 +374,46 @@ export class CopilotoSync {
     if (this.rosterCache?.raw === raw) return this.rosterCache.set
     const r = this.roster()
     if (!r) return null
-    this.rosterCache = { raw, set: new Set(r.phones) }
+    this.rosterCache = { raw, set: new Set(r.phones), team: new Set(r.team ?? []) }
     return this.rosterCache.set
+  }
+
+  /** v0.12.0: os hashes da equipe (`team_phones`) do roster guardado; vazio sem roster ou sem equipe. */
+  private teamSet(): Set<string> {
+    return this.rosterSet() ? this.rosterCache!.team : new Set()
+  }
+
+  /**
+   * v0.12.0: recalcula quem deste computador é da equipe (os JIDs de pessoa, telefone e @lid, cujo telefone está em
+   * `team_phones`) para o "Para responder" e a IA. Mudou: o "Para responder" dos grupos volta à fila. Público para os testes.
+   */
+  refreshTeam(): boolean {
+    const team = this.teamSet()
+    const jids = new Set<string>()
+    if (team.size > 0) {
+      for (const raw of this.repo.groupPersonJids()) {
+        const phone = this.phoneOf(raw)
+        if (!phone || !isTeamPhone(phone, team)) continue
+        jids.add(raw)
+        const pj = personJid(raw)
+        if (pj) jids.add(pj)
+        const pn = resolvePnJid(raw, this.deps.pnForLid)
+        if (pn) jids.add(pn)
+      }
+    }
+    let changed = false
+    try {
+      changed = this.repo.setTeamJids(jids)
+    } catch {
+      return false
+    }
+    if (changed && this.enabled()) {
+      const refs = this.repo.copiloto.listChats().filter((c) => c.isGroup).map((c) => ({ ref: `r:${c.jid}`, jid: c.jid }))
+      if (refs.length) this.repo.copiloto.addDirty(refs)
+      this.diag('copiloto_team', `equipe neste computador: ${jids.size} identificador(es)`)
+    }
+    if (changed) this.deps.onTeamChanged?.()
+    return changed
   }
 
   status(): CopilotoStatus {
@@ -337,7 +432,9 @@ export class CopilotoSync {
       lastErrorAt: num(K.lastErrorAt),
       authFailed: this.repo.getSetting(K.authFailed) === '1',
       rosterSize: r?.phones.length ?? 0,
+      teamSize: r?.team?.length ?? 0,
       rosterAt: r?.at ?? null,
+      excludedGroups: this.excludedView(),
       chats: this.repo.copiloto.chatCount(),
       autoFollowups: this.autoFollowups(),
       groupRepair: this.groupRepairResult(),
@@ -445,6 +542,7 @@ export class CopilotoSync {
 
   /** Liga/desliga e o endereço. Ligar exige endereço e código; desligar apaga a fila local. */
   save(patch: CopilotoPatch): CopilotoSaveResult {
+    if (patch.excludeGroup && !this.setGroupExcluded(patch.excludeGroup.jid, patch.excludeGroup.excluded)) return { ok: false, message: COPILOTO_TEXT.excludeNotGroup }
     if (patch.followupTest !== undefined && patch.followupTest !== this.followupTestOn()) {
       if (patch.followupTest) this.repo.setSetting(K.followupTestUntil, String(this.deps.clock.now() + CONVO_TEST.durationMs))
       else this.repo.deleteSetting(K.followupTestUntil)
@@ -487,6 +585,7 @@ export class CopilotoSync {
       // ligada agora (fila vazia, carga nova com a regra dos grupos da v0.8.1): o reenvio único não é preciso
       this.repo.setSetting(K.groupRepairDone, '1')
       this.repo.setSetting(K.senderRepairDone, '1')
+      this.repo.setSetting(K.teamRepairDone, '1')
       this.resetBackoff()
       this.repo.logEvent('copiloto_on', 'integração com o Copiloto ligada')
     } else if (patch.enabled === false && this.enabled()) {
@@ -498,6 +597,7 @@ export class CopilotoSync {
       this.repo.convos.clearAll()
       this.deps.onFollowups?.()
       this.repo.deleteSetting(K.roster)
+      this.refreshTeam()
       this.repo.deleteSetting(K.lastError)
       this.repo.deleteSetting(K.lastErrorAt)
       this.repo.logEvent('copiloto_off', 'integração com o Copiloto desligada; fila local apagada')
@@ -527,7 +627,7 @@ export class CopilotoSync {
       if (!url || !code) return { ok: false, message: COPILOTO_TEXT.needsSetup }
       const r = await this.fetchRoster(url, code)
       if (!r.ok) return { ok: false, message: r.message }
-      const chats = this.applyRoster(r.phones)
+      const chats = this.applyRoster(r.phones, r.team)
       this.repo.deleteSetting(K.authFailed)
       this.repo.logEvent('copiloto_test', `conexão ok: ${r.phones.length} telefone(s) no roster, ${chats} conversa(s)`)
       if (this.enabled()) this.kick()
@@ -599,14 +699,15 @@ export class CopilotoSync {
     const now = this.deps.clock.now()
     const wait = this.nextRequestAt - now
     const roster = this.roster()
-    const stale = !roster || now - roster.at >= COPILOTO_LIMITS.rosterEveryMs
+    // v0.12.0: um roster guardado antes dos `team_phones` vale como vencido (a equipe chega logo depois da atualização)
+    const stale = !roster || roster.team === undefined || now - roster.at >= COPILOTO_LIMITS.rosterEveryMs
     if (stale && now >= this.rosterRetryAt) {
       if (wait > 0) return wait
       const r = await this.fetchRoster(url, code)
       this.nextRequestAt = this.deps.clock.now() + COPILOTO_LIMITS.gapMs
       if (r.ok) {
-        this.applyRoster(r.phones)
-        this.repo.logEvent('copiloto_roster', `${r.phones.length} telefone(s) de mentorados; ${this.repo.copiloto.chatCount()} conversa(s)`)
+        this.applyRoster(r.phones, r.team)
+        this.repo.logEvent('copiloto_roster', `${r.phones.length} telefone(s) de mentorados, ${r.team.length} da equipe; ${this.repo.copiloto.chatCount()} conversa(s)`)
         this.repo.copiloto.pruneDone(now - COPILOTO_LIMITS.keepDoneMs)
         this.repo.followups.prune(now - COPILOTO_LIMITS.keepDoneMs)
         this.repo.convos.prune(now - COPILOTO_LIMITS.keepDoneMs)
@@ -631,7 +732,11 @@ export class CopilotoSync {
     const ms = await this.membershipStep(url, code, now, wait, set)
     if (ms !== undefined) return ms
     // v0.8.1: o reenvio único dos grupos (depois da atualização, com o WhatsApp de pé) ou o pedido pelo botão
-    const repairDue = this.repo.getSetting(K.groupRepairPending) === '1' || (this.repo.getSetting(K.groupRepairDone) !== '1' && (this.deps.waReady?.() ?? true))
+    const waOk = this.deps.waReady?.() ?? true
+    // v0.12.0 (contrato v1.5): o reenvio único com o remetente pelas regras da equipe, só com um roster que já trouxe
+    // `team_phones` (o mesmo reenvio dos grupos: últimos 30 dias + a mais recente, mesmos ids)
+    const teamRepairDue = this.repo.getSetting(K.teamRepairDone) !== '1' && this.roster()?.team !== undefined && waOk
+    const repairDue = this.repo.getSetting(K.groupRepairPending) === '1' || (this.repo.getSetting(K.groupRepairDone) !== '1' && waOk) || teamRepairDue
     if (repairDue) this.repairGroupsNow(set)
     // v0.10.1: o reenvio único das mensagens de grupo com o telefone de quem mandou (depois da atualização)
     else if (
@@ -642,6 +747,7 @@ export class CopilotoSync {
       this.repairSendersNow(set)
     // v0.8.1: grupo que passou a casar (participantes conhecidos depois, @lid que ganhou telefone): carga dele agora
     if (now >= this.regroupAt) {
+      this.refreshTeam()
       this.matchNewGroups(set)
       this.regroupAt = now + COPILOTO_LIMITS.regroupEveryMs
     }
@@ -776,6 +882,7 @@ export class CopilotoSync {
    * por id e o servidor faz upsert pelo id: rodar de novo não duplica nada. Público para os testes.
    */
   repairGroupsNow(roster: ReadonlySet<string>): GroupRepairResult {
+    this.refreshTeam()
     const b = this.builder(roster)
     const repo = this.repo.copiloto
     const since = this.deps.clock.now() - COPILOTO_LIMITS.backfillDays * DAY
@@ -821,6 +928,7 @@ export class CopilotoSync {
     this.repo.setSetting(K.groupRepairDone, '1')
     this.repo.deleteSetting(K.groupRepairPending)
     this.repo.setSetting(K.senderRepairDone, '1')
+    this.repo.setSetting(K.teamRepairDone, '1')
     this.saveSenderRepair(senders)
     this.repo.logEvent('copiloto_groups', `reenvio dos grupos: ${out.groups} grupo(s), ${out.messages} mensagem(ns) na fila; ${out.empty} grupo(s) sem nenhuma mensagem neste computador`)
     return out
@@ -916,11 +1024,15 @@ export class CopilotoSync {
 
   // --- roster ---
 
-  /** Guarda o roster novo e acerta as conversas: carga inicial das novas, fora da fila as que saíram. */
-  private applyRoster(phones: string[]): number {
-    const roster: Roster = { at: this.deps.clock.now(), phones }
+  /**
+   * Guarda o roster novo (v0.12.0: com a equipe) e acerta as conversas: carga inicial das novas, fora da fila as que
+   * saíram (as só da equipe e as excluídas à mão também).
+   */
+  private applyRoster(phones: string[], team: string[]): number {
+    const roster: Roster = { at: this.deps.clock.now(), phones, team }
     this.repo.setSetting(K.roster, JSON.stringify(roster))
     const set = this.rosterSet()!
+    this.refreshTeam()
     const b = this.builder(set)
     const chats = new Set(this.repo.copiloto.listChats().filter((c) => b.chat(c.jid) !== null).map((c) => c.jid))
     if (!this.enabled()) return chats.size
@@ -937,7 +1049,7 @@ export class CopilotoSync {
     return chats.size
   }
 
-  private async fetchRoster(url: string, code: string): Promise<{ ok: true; phones: string[] } | { ok: false; auth: boolean; message: string }> {
+  private async fetchRoster(url: string, code: string): Promise<{ ok: true; phones: string[]; team: string[] } | { ok: false; auth: boolean; message: string }> {
     const r = await this.post(url, code, JSON.stringify({ action: 'roster' }))
     if (r.kind === 'network') {
       this.diag('copiloto_roster', 'falhou: rede')
@@ -947,13 +1059,16 @@ export class CopilotoSync {
       this.authFailed('roster')
       return { ok: false, auth: true, message: COPILOTO_TEXT.invalidCode }
     }
-    const body = r.body as { version?: unknown; phones?: unknown } | null
+    const body = r.body as { version?: unknown; phones?: unknown; team_phones?: unknown } | null
     if (r.status !== 200 || !body || body.version !== 1 || !Array.isArray(body.phones) || body.phones.length > COPILOTO_LIMITS.rosterMax) {
       this.diag('copiloto_roster', `falhou: status=${r.status}`)
       return { ok: false, auth: false, message: `${COPILOTO_TEXT.server} (HTTP ${r.status})` }
     }
     const phones = [...new Set(body.phones.filter(isRosterHash))]
-    return { ok: true, phones }
+    // v0.12.0 (contrato v1.5): `team_phones`, mesmo formato; ausente (ou fora do formato) = []
+    const rawTeam = Array.isArray(body.team_phones) ? body.team_phones.slice(0, COPILOTO_LIMITS.rosterMax) : []
+    const team = [...new Set(rawTeam.filter(isRosterHash))]
+    return { ok: true, phones, team }
   }
 
   private authFailed(where: string): void {
@@ -967,7 +1082,14 @@ export class CopilotoSync {
   private builder(roster: ReadonlySet<string>): EventBuilder {
     // v0.9.0: só os últimos 30 dias viram evento `message` (o histórico mais antigo fica só neste computador)
     const minTs = this.deps.clock.now() - COPILOTO_LIMITS.backfillDays * DAY
-    return new EventBuilder({ repo: this.repo, roster, minTs, ...(this.deps.pnForLid ? { pnForLid: this.deps.pnForLid } : {}) })
+    return new EventBuilder({
+      repo: this.repo,
+      roster,
+      team: this.teamSet(),
+      excluded: this.excludedGroups(),
+      minTs,
+      ...(this.deps.pnForLid ? { pnForLid: this.deps.pnForLid } : {})
+    })
   }
 
   /** Transforma as mudanças anotadas em eventos (só de mentorados) e põe na fila. Devolve quantas olhou. */
@@ -1186,7 +1308,15 @@ export class CopilotoSync {
     }
     let fresh = 0
     let found = 0
-    const ctx = { phoneOf: (jid: string) => this.phoneOf(jid), roster: this.rosterSet() ?? new Set<string>() }
+    const roster = this.rosterSet()
+    const gb = roster ? this.builder(roster) : null
+    const ctx = {
+      phoneOf: (jid: string) => this.phoneOf(jid),
+      roster: roster ?? new Set<string>(),
+      team: this.teamSet(),
+      // v0.12.0: só os grupos que vão ao Copiloto (de mentorado e não excluídos à mão)
+      groupAllowed: (jid: string) => !!gb && gb.chat(jid) !== null
+    }
     for (const s of parsed.items) {
       if (this.searchOut.has(s.id) || this.searchAnswered.has(s.id)) continue
       const body = runCopilotoSearch(this.repo, s, ctx)
@@ -1263,6 +1393,17 @@ export class CopilotoSync {
     return resolvePhone(jid, this.deps.pnForLid)
   }
 
+  /** v0.12.0: as conversas que podem ser alvo de follow-up: as individuais e os grupos que vão ao Copiloto. */
+  private followupChats(): Array<{ jid: string; isGroup: boolean; lastTs: number | null }> {
+    const roster = this.rosterSet()
+    const b = roster ? this.builder(roster) : null
+    const excluded = this.excludedGroups()
+    return this.repo
+      .listContacts({ includeHidden: true })
+      .filter((c) => !c.isGroup || (!excluded.has(c.jid) && (!b || b.chat(c.jid) !== null)))
+      .map((c) => ({ jid: c.jid, isGroup: c.isGroup, lastTs: c.lastTs }))
+  }
+
   /** `{action: "followups_pending"}`: guarda os novos (dedupe pelo id), já com a conversa local. */
   private async pollFollowups(url: string, code: string): Promise<void> {
     const r = await this.post(url, code, PENDING_REQUEST)
@@ -1293,7 +1434,8 @@ export class CopilotoSync {
     let added = 0
     let notFound = 0
     let chatsCache: Array<{ jid: string; isGroup: boolean; lastTs: number | null }> | null = null
-    const chats = () => (chatsCache ??= this.repo.listContacts({ includeHidden: true }).map((c) => ({ jid: c.jid, isGroup: c.isGroup, lastTs: c.lastTs })))
+    // v0.12.0: grupo só da equipe ou tirado do Copiloto à mão nunca é alvo de follow-up (fica "conversa não encontrada")
+    const chats = () => (chatsCache ??= this.followupChats())
     // v0.10.0 (contrato v2): onboarding e sumido viram conversas (nova, ou o objetivo atualizado)
     if (this.convos && parsed.convos.length > 0) {
       let fresh2 = 0

@@ -6,7 +6,7 @@
  * - O mentor corrige ("Não precisa responder" / "Precisa sim") e confirma (👍); cada avaliação vira exemplo para a IA.
  * A decisão vale só para a última mensagem do contato: uma mensagem nova dele recomeça tudo.
  */
-import { groupAnswerReason, type MessageRow, type Repo, type ReplyFeedbackRow } from '../db/repo'
+import { groupAnswerReason, mentorSide, type MessageRow, type Repo, type ReplyFeedbackRow } from '../db/repo'
 import {
   REASON_TEXT_MAX,
   REPLY_REASON_LABELS,
@@ -59,7 +59,7 @@ const EMOJI_LEFTOVER = /^[\s\p{Emoji_Modifier}\u{FE0F}\u{200D}\u{20E3}.,!~*]*$/u
 
 /** A mensagem é só agradecimento, "ok", despedida curta, risada, emoji ou figurinha? (Na dúvida, não.) */
 export function isAckOnly(m: MessageRow): boolean {
-  if (m.fromMe) return false
+  if (mentorSide(m)) return false
   if (m.kind === 'other') return m.text === '[figurinha]'
   if (m.kind !== 'text' || !m.text) return false
   const t = m.text.trim()
@@ -82,7 +82,7 @@ export function isAckOnly(m: MessageRow): boolean {
 /** As mensagens do contato que esperam resposta são todas de agradecimento/ok/emoji? */
 export function ruleSaysNoReply(repo: Repo, jid: string): { lastId: string } | null {
   const last = repo.lastMessage(jid)
-  if (!last || last.fromMe) return null
+  if (!last || mentorSide(last)) return null
   const run = repo.latestContactRun(jid, RULE_MAX_MESSAGES)
   if (run.more || run.messages.length === 0 || !run.messages.every(isAckOnly)) return null
   return { lastId: last.id }
@@ -135,7 +135,7 @@ interface AppView {
  */
 function current(repo: Repo, jid: string): { last: MessageRow; app: AppView } {
   const last = repo.lastMessage(jid)
-  if (!last || last.fromMe) throw new ReplyFeedbackError('a conversa não está esperando resposta')
+  if (!last || mentorSide(last)) throw new ReplyFeedbackError('a conversa não está esperando resposta')
   const group = repo.groupAnswer(jid)
   if (group) {
     return { last, app: { appNeeds: false, appReason: groupAnswerReason(group), appSource: 'group', model: null } }

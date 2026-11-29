@@ -347,6 +347,27 @@ Ao desligar, a fila deste computador é apagada. O que já foi enviado continua 
   o histórico chega outra vez e as mensagens vão de novo ao Copiloto, sem duplicar. Uns 10 minutos depois, a linha
   **Remetentes dos grupos** em Configurações mostra a contagem nova.
 
+#### Equipe da Saga nos grupos e grupos que não vão ao Copiloto (versão 0.12.0)
+
+- O Copiloto agora manda também a lista da **equipe da Saga**. Quando alguém da equipe escreve no grupo de um mentorado,
+  o Copiloto mostra **Saga · Nome** (com o número dela). Quem não é mentorado nem da equipe aparece só com o nome de
+  WhatsApp, nunca com o número.
+- Num grupo, a resposta de alguém da equipe conta como resposta sua: o grupo sai de **Para responder** até o mentorado
+  escrever de novo. A mensagem da equipe também não vira alerta.
+- Grupo que só tem gente da equipe (um grupo interno, por exemplo) **não vai** ao Copiloto.
+- Depois de atualizar, o SagaZap reenvia uma vez, sozinho, as mensagens dos grupos dos últimos 30 dias com quem mandou
+  corrigido. Nada fica duplicado no Copiloto.
+
+**Para tirar um grupo do Copiloto à mão** (por exemplo, um grupo interno que ainda assim aparece lá):
+
+1. Abra **Configurações › Copiloto da Saga** e desça até **Grupos que não vão ao Copiloto**.
+2. Digite parte do nome no campo **Procurar…** e escolha o grupo na lista ao lado.
+3. Clique em **Não enviar este grupo ao Copiloto**. Ele aparece na lista logo abaixo e nada dele sai mais deste
+   computador (mensagens, alertas, "Para responder", follow-ups e pesquisas). O que já tinha ido continua no Copiloto.
+4. Para desfazer, clique em **Voltar a enviar** ao lado do nome do grupo.
+
+![Grupos que não vão ao Copiloto](img/copiloto-excluir-grupo.png)
+
 #### Grupos da mentoria (versão 0.11.0)
 
 O Copiloto marca no perfil de cada mentorado se ele está nas comunidades e nos grupos da mentoria. Para isso:

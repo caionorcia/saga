@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
 import { systemClock, type Clock } from '../clock'
-import type { AnalysisRow, MessageRow, Repo } from '../db/repo'
+import { mentorSide, type AnalysisRow, type MessageRow, type Repo } from '../db/repo'
 import { selectExamples } from '../memory/memory'
 import { knowledgeFor, sourcesOf, type KbContext } from '../kb/retrieve'
 import type { RateLimiter } from '../queue/limiter'
@@ -252,7 +252,8 @@ export function analysisContext(repo: Repo, jid: string, upToId?: string | null)
   }
   let lastMe = -1
   for (let i = all.length - 1; i >= 0; i--) {
-    if (all[i].fromMe) {
+    // v0.12.0: num grupo, a resposta de alguém da equipe da Saga também conta como do lado do mentor
+    if (mentorSide(all[i])) {
       lastMe = i
       break
     }
@@ -281,8 +282,8 @@ export function isAnalysisFresh(repo: Repo, jid: string, ctx: AnalysisContext = 
 
 /** Texto para a busca na base: as mensagens novas do contato (com transcrições); sem novas, as 3 últimas dele. */
 export function knowledgeQuery(newMessages: MessageRow[], priorMessages: MessageRow[]): string {
-  const theirs = newMessages.filter((m) => !m.fromMe)
-  const src = theirs.length ? theirs : priorMessages.filter((m) => !m.fromMe).slice(-3)
+  const theirs = newMessages.filter((m) => !mentorSide(m))
+  const src = theirs.length ? theirs : priorMessages.filter((m) => !mentorSide(m)).slice(-3)
   return src.map(textOf).filter(Boolean).join('\n')
 }
 

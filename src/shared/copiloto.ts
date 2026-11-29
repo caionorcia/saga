@@ -26,6 +26,7 @@ export const COPILOTO_TEXT = {
   invalidCode: 'Código do Copiloto inválido',
   invalidUrl: 'O endereço precisa começar com https:// e terminar em /functions/v1/sagazap-webhook.',
   needsSetup: 'Preencha o endereço e gere o código antes de ligar.',
+  excludeNotGroup: 'Só dá para tirar do Copiloto uma conversa de grupo.',
   encryption: 'A criptografia do Windows não está disponível. O código não foi salvo.',
   network: 'Sem conexão com o Copiloto. Tente de novo.',
   server: 'O Copiloto não respondeu direito. Tente de novo mais tarde.',
@@ -166,7 +167,11 @@ export interface CopilotoStatus {
   authFailed: boolean
   /** telefones na lista de mentorados (cada celular vem nas duas formas, com e sem o 9) e quando ela chegou */
   rosterSize: number
+  /** v0.12.0 (contrato v1.5): telefones da equipe da Saga no roster (`team_phones`, nas duas formas) */
+  teamSize: number
   rosterAt: number | null
+  /** v0.12.0: os grupos que o mentor tirou do Copiloto ("Não enviar este grupo ao Copiloto"), com o nome daqui */
+  excludedGroups: CopilotoExcludedGroup[]
   /** conversas deste computador que são de mentorados (individuais e grupos) */
   chats: number
   /** v0.8.0 (contrato v1.2): "Enviar follow-ups do Copiloto automaticamente" (padrão: desligado) */
@@ -188,6 +193,12 @@ export interface CopilotoStatus {
   convosActive: number
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
+}
+
+/** v0.12.0: um grupo tirado do Copiloto à mão (o JID fica só neste computador). */
+export interface CopilotoExcludedGroup {
+  jid: string
+  name: string
 }
 
 /** v0.9.0: quantas pesquisas do Copiloto foram respondidas hoje (dia local) e quando foi a última. */
@@ -219,6 +230,8 @@ export interface CopilotoPatch {
   followupTest?: boolean
   /** `''` apaga o endereço */
   url?: string
+  /** v0.12.0: "Não enviar este grupo ao Copiloto" (`excluded: false` desfaz) */
+  excludeGroup?: { jid: string; excluded: boolean }
 }
 
 export type CopilotoSaveResult = { ok: true; status: CopilotoStatus } | { ok: false; message: string }

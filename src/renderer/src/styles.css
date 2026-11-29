@@ -425,6 +425,11 @@ a { color: var(--accent-text); }
 .mgroup-pick input { flex: 0 0 120px; min-width: 0; }
 .mgroup-pick select { flex: 1 1 auto; min-width: 0; }
 .mgroup-last { margin: 4px 0 0; }
+.excluded-list { list-style: none; margin: 10px 0 4px; padding: 0; }
+.excluded-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--border); }
+.excluded-list li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.excluded-list .btn-small { flex: none; }
+[data-testid="copiloto-excluded"] .mgroup { max-width: 520px; margin-top: 10px; }
 .settings .radios .check { margin: 4px 0; }
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 0 16px 40px; }

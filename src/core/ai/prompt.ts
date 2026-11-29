@@ -91,7 +91,9 @@ function clip(s: string, max: number): string {
 export function render(m: MessageRow, isGroup = false): string {
   const who = m.fromMe
     ? 'Mentor'
-    : isGroup
+    : m.fromTeam
+      ? `Equipe da Saga (${m.senderLabel?.trim() || 'equipe'})`
+      : isGroup
       ? `${m.senderLabel?.trim() || 'Participante'}${m.mentionsMe ? ' (menciona você)' : ''}`
       : 'Mentorado'
   let body: string

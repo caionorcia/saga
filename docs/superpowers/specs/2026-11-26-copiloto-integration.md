@@ -581,3 +581,55 @@ que estão no roster. Sem telefone resolvido ou fora do roster: não vai. Nada d
 - O SagaZap **não filtra** pela regra: manda todos os mentorados do roster encontrados em cada grupo, sempre a lista
   **completa** do grupo conferido (também na conferência disparada por entrada), para o Copiloto tirar o aviso de
   quem saiu.
+
+# Adendo v1.5 — equipe no roster (2026-11-29)
+
+Definido pelo dono do Copiloto. A equipe da Saga também escreve nos grupos dos mentorados; o Copiloto precisa saber quem
+é da equipe para mostrar "Saga · Nome" e para não confundir a equipe com o mentorado.
+
+## Roster
+`{action: "roster"}` continua `version: 1` e com `phones`. Campo novo:
+- `team_phones: string[]`: os hashes da equipe ativa, no mesmo formato (`sha256hex("sagazap-v1:" + telefone)`, as duas
+  formas do 9º dígito). Ausente → `[]`.
+
+## Quem mandou a mensagem de grupo (`sender`)
+1. Está em `phones` (mentorado): `sender.phone` = o telefone real (só dígitos, com 55) e `sender.name`.
+2. Está em `team_phones` (equipe): `sender.phone` = o telefone real, `sender.name` e `sender.is_mentor: true` (o Copiloto
+   mostra "Saga · Nome").
+3. Qualquer outro: `sender.phone` vazio, só `sender.name` (o nome de WhatsApp). Nunca número, nunca @lid.
+
+`sender.name` nunca é só dígitos; sem nome → null.
+
+## Grupos
+Grupo que só tem gente da equipe (um grupo interno, por exemplo) **não** é grupo de mentorado e não vai ao Copiloto.
+
+## Depois da correção
+O SagaZap reenvia as mensagens de grupo dos últimos 30 dias com os mesmos ids; o Copiloto atualiza o `sender` sem
+duplicar.
+
+## Implementação no SagaZap (v0.12.0)
+- O roster guarda `team_phones` junto (`copiloto.roster`, campo `team`) e atualiza no mesmo ritmo (ao ligar e a cada
+  6 h). Um roster guardado por uma versão anterior (sem `team`) vale como vencido: a equipe chega logo depois da
+  atualização. Hash fora do formato é descartado.
+- **Um telefone nas duas listas é da equipe** (decisão do SagaZap): nunca conta como mentorado — nem para o grupo
+  casar, nem para `chat.phones`, nem como resposta do mentorado — e manda como equipe. Vale também para a conversa
+  individual (mentorado = em `phones` e fora de `team_phones`).
+- Grupo de mentorado = pelo menos um participante ou remetente com telefone em `phones` e fora de `team_phones`.
+  `chat.phones` leva só esses. Grupo só da equipe fica de fora da carga, do reenvio, dos follow-ups (o alvo vira
+  "conversa não encontrada") e da busca. A conferência dos grupos da mentoria (v1.4) não muda: usa os grupos escolhidos.
+- **"Não enviar este grupo ao Copiloto"** (Configurações › Copiloto da Saga › Grupos que não vão ao Copiloto): uma trava
+  à mão, desligada por padrão, guardada pelo JID (`copiloto.excludedGroups`). Grupo excluído nunca vira evento (nem
+  follow-up nem busca); os pendentes dele saem da fila. "Voltar a enviar" desfaz: o que ficou de fora (últimos 30 dias)
+  vai, com os mesmos ids.
+- Equipe nos grupos: `direction: 'inbound'`, `is_mentor: true`, telefone e nome. Não é mensagem do mentor: nunca é eco
+  de envio, não conta para o "nunca duas vezes" nem para `sent_via_sagazap`.
+- "Para responder": num grupo, a mensagem da equipe conta como resposta do lado do mentor (o grupo deixa de esperar até
+  o mentorado escrever de novo); `reply_state.last_inbound_message_id` nunca aponta para ela. A conversa individual do
+  mentorado não muda por isso ("Respondido no grupo" continua contando só a mensagem do mentor). Localmente, os JIDs
+  (telefone e @lid) da equipe ficam na tabela `team_jids`, recalculada a cada roster e a cada conferência dos grupos.
+- Alertas e IA: o texto da equipe não é do mentorado (não vira alerta nem "precisa responder"); no prompt aparece como
+  "Equipe da Saga (Nome)". Follow-up de conversa: mensagem da equipe não é resposta do mentorado.
+- Pesquisa (v1.3): mensagem da equipe vai com `sender: 'mentor'` e o nome dela (`from_mentor` continua false).
+- Reenvio único (`copiloto.teamRepairV0120`), só com um roster que já trouxe `team_phones` e o WhatsApp de pé: o mesmo
+  reenvio dos grupos (últimos 30 dias, ou a mais recente do grupo parado), mesmos ids, sem os grupos só da equipe e os
+  excluídos.

@@ -392,7 +392,8 @@ export class SagaService extends EventEmitter {
       // v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria sai no começo do horário de envio
       schedule: () => this.settings.sendOptions().schedule,
       rng,
-      requestGroupMeta: (jid) => this.wa?.requestGroupMembers?.(jid)
+      requestGroupMeta: (jid) => this.wa?.requestGroupMembers?.(jid),
+      onTeamChanged: () => this.markContacts()
     })
 
     this.autoFollowups = new FollowupAutoSender({

@@ -5,7 +5,7 @@
  * Nunca usa o Claude (pago) em segundo plano: sem chave da Groq, não há alertas da IA.
  */
 import type { Clock } from '../clock'
-import { AI_ALERT_KINDS, type AlertKind, type MessageRow, type Repo } from '../db/repo'
+import { AI_ALERT_KINDS, mentorSide, type AlertKind, type MessageRow, type Repo } from '../db/repo'
 import { DeferJobError } from '../queue/queue'
 import type { CostTracker } from './budget'
 import { ModelUnavailableError } from './groqModels'
@@ -51,7 +51,8 @@ export function classifyWindow(repo: Repo, jid: string, now: number): ClassifyWi
       start = t >= 0 ? t : all.length
     }
   }
-  const fresh = all.slice(start).filter((m) => !m.fromMe && m.ts >= now - CLASSIFY_MAX_AGE_MS)
+  // v0.12.0: o texto da equipe da Saga (num grupo) não é do mentorado: não vira alerta
+  const fresh = all.slice(start).filter((m) => !mentorSide(m) && m.ts >= now - CLASSIFY_MAX_AGE_MS)
   const newMessages = fresh.slice(-CLASSIFY_MAX_NEW)
   const firstIdx = newMessages.length ? all.indexOf(newMessages[0]) : all.length
   return {
@@ -259,14 +260,14 @@ export async function classifyChat(deps: ClassifyDeps, jid: string, signal?: Abo
     return log('invalid_output')
   }
   // o mentor já respondeu depois dessas mensagens: só o desânimo continua valendo
-  if (win.last?.fromMe) alerts = alerts.filter((a) => !RESOLVED_BY_REPLY.includes(a.kind))
+  if (win.last && mentorSide(win.last)) alerts = alerts.filter((a) => !RESOLVED_BY_REPLY.includes(a.kind))
   // o mentor já disse 👎 para este tipo nesta mensagem: não volta
   alerts = alerts.filter((a) => !(a.msgId && repo.hasDownFeedback(jid, a.kind, a.msgId)))
   const contextText = windowText({ isGroup: contact.isGroup, prior: win.prior, newMessages: win.newMessages })
   let changed = false
   for (const a of alerts) changed = repo.upsertAlert({ jid, ...a, source: 'ai', contextText, model }) || changed
   // precisa responder? vale para a última mensagem da conversa, se for do contato (mensagem nova dele recomeça)
-  const reply = win.last && !win.last.fromMe ? parseNeedsReply(text) : null
+  const reply = win.last && !mentorSide(win.last) ? parseNeedsReply(text) : null
   if (reply && win.last) {
     changed = repo.setAppReply({ jid, msgId: win.last.id, needs: reply.needsReply, reason: reply.reason, source: 'ai', model }) || changed
   }

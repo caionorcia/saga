@@ -208,7 +208,10 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
         ...(patch.enabled !== undefined ? { enabled: patch.enabled === true } : {}),
         ...(patch.url !== undefined ? { url: String(patch.url) } : {}),
         ...(patch.autoFollowups !== undefined ? { autoFollowups: patch.autoFollowups === true } : {}),
-        ...(patch.followupTest !== undefined ? { followupTest: patch.followupTest === true } : {})
+        ...(patch.followupTest !== undefined ? { followupTest: patch.followupTest === true } : {}),
+        ...(patch.excludeGroup && typeof patch.excludeGroup === 'object'
+          ? { excludeGroup: { jid: String(patch.excludeGroup.jid), excluded: patch.excludeGroup.excluded === true } }
+          : {})
       }),
     copilotoGenerateCode: () => service.copilotoGenerateCode(),
     copilotoTest: () => service.copilotoTest(),

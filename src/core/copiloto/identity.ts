@@ -53,6 +53,19 @@ export function inRoster(normalized: string, roster: ReadonlySet<string>): boole
   return phoneVariants(normalized).some((p) => roster.has(rosterHash(p)))
 }
 
+/**
+ * v0.12.0 (contrato v1.5): o telefone é de mentorado: está em `phones` e não está em `team_phones`. Um telefone nas duas
+ * listas é da equipe (a equipe vence: nunca conta como mentorado, nem para o grupo casar, nem como resposta).
+ */
+export function isMenteePhone(normalized: string, roster: ReadonlySet<string>, team?: ReadonlySet<string> | null): boolean {
+  return inRoster(normalized, roster) && !(team && team.size > 0 && inRoster(normalized, team))
+}
+
+/** v0.12.0: o telefone é da equipe da Saga (`team_phones`, em qualquer das formas). */
+export function isTeamPhone(normalized: string, team: ReadonlySet<string> | null | undefined): boolean {
+  return !!team && team.size > 0 && inRoster(normalized, team)
+}
+
 export const chatKey = (jid: string): string => sha256hex(`sagazap-chat-v1:${jid}`)
 /** id de mensagem: `"sz1:m:" + sha256hex(jid + "|" + waMessageId)` truncado em 40 hex */
 export const messageEventId = (jid: string, waMessageId: string): string => `sz1:m:${sha256hex(`${jid}|${waMessageId}`).slice(0, 40)}`

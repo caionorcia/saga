@@ -4,6 +4,9 @@
  * - Grupo: entra se algum participante (consulta de participantes + quem já mandou mensagem) está no roster;
  *   `chat.phones` leva só esses telefones. Telefone de quem não é mentorado nunca entra num evento.
  * - @lid: vale o telefone que o app já conhece para ele (`pnForLid`); sem telefone, não casa.
+ * - v0.12.0 (contrato v1.5): mentorado = telefone em `phones` e fora de `team_phones`. Grupo só com gente da equipe não
+ *   casa; grupo excluído à mão ("Não enviar este grupo ao Copiloto") nunca vira evento. Quem manda no grupo: mentorado →
+ *   telefone + nome; equipe → telefone + nome + `is_mentor: true`; qualquer outro → só o nome de WhatsApp.
  */
 import { senderOf, type ContactRow, type MessageRow, type Repo } from '../db/repo'
 import { isRealName, personJid, resolvePnJid } from '../wa/jid'
@@ -11,7 +14,8 @@ import { REPLY_REASON_LABELS, type ReplyReasonCode } from '../../shared/feedback
 import {
   alertEventId,
   chatKey,
-  inRoster,
+  isMenteePhone,
+  isTeamPhone,
   messageEventId,
   resolvePhone,
   replyStateEventId,
@@ -104,6 +108,10 @@ export interface BuilderDeps {
   repo: Repo
   /** hashes do roster (`sha256hex("sagazap-v1:" + telefone)`) */
   roster: ReadonlySet<string>
+  /** v0.12.0 (contrato v1.5): hashes da equipe (`team_phones`, mesmo formato); ausente = ninguém é da equipe */
+  team?: ReadonlySet<string>
+  /** v0.12.0: grupos que o mentor tirou do Copiloto ("Não enviar este grupo ao Copiloto"): nunca viram evento */
+  excluded?: ReadonlySet<string>
   /** o telefone que o app conhece para um @lid (JID `@s.whatsapp.net`), ou null */
   pnForLid?: (lid: string) => string | null
   /**
@@ -142,9 +150,16 @@ export class EventBuilder {
     }
   }
 
+  /** O telefone (normalizado) se for de mentorado (no roster e fora da equipe), ou null. */
   private rosterPhone(jid: string | null | undefined): string | null {
     const p = this.phoneOf(jid)
-    return p && inRoster(p, this.deps.roster) ? p : null
+    return p && isMenteePhone(p, this.deps.roster, this.deps.team) ? p : null
+  }
+
+  /** v0.12.0: o telefone (normalizado) se for de alguém da equipe da Saga, ou null. */
+  teamPhone(jid: string | null | undefined): string | null {
+    const p = this.phoneOf(jid)
+    return p && isTeamPhone(p, this.deps.team) ? p : null
   }
 
   /** A conversa como vai no evento, ou null se não for de mentorado. */
@@ -155,7 +170,10 @@ export class EventBuilder {
     return out
   }
 
-  /** Os telefones (do roster) dos participantes do grupo, em ordem; vazio = não é grupo de mentorado. */
+  /**
+   * Os telefones (do roster) dos participantes do grupo, em ordem; vazio = não é grupo de mentorado. v0.12.0: só os de
+   * mentorado (fora da equipe): um grupo só com gente da equipe dá vazio.
+   */
   groupPhones(jid: string): string[] {
     const phones = new Set<string>()
     for (const p of this.deps.repo.copiloto.groupParticipants(jid)) {
@@ -166,6 +184,7 @@ export class EventBuilder {
   }
 
   private computeChat(jid: string): Chat | null {
+    if (this.deps.excluded?.has(jid)) return null
     const c = this.deps.repo.copiloto.chat(jid)
     if (!c) return null
     if (c.isGroup) {
@@ -203,10 +222,13 @@ export class EventBuilder {
     else if (chat.kind === 'individual') sender = { phone: chat.phones[0], name: chat.name, is_mentor: false }
     else {
       // v0.10.1: o telefone de quem mandou (guardado na mensagem ou pelo par @lid → telefone); nunca o @lid. Só de
-      // mentorado (o telefone de quem não está no roster não sai do computador)
-      const phone = this.rosterPhone(senderOf(m))
+      // mentorado ou da equipe (o telefone de quem não está no roster não sai do computador)
+      const who = senderOf(m)
+      // v0.12.0 (contrato v1.5): equipe primeiro (um telefone nas duas listas é da equipe)
+      const team = this.teamPhone(who)
       // v0.11.2: o nome de WhatsApp de quem mandou, de qualquer pessoa; nunca número, @lid ou telefone como nome
-      sender = { phone, name: this.senderName(m), is_mentor: false }
+      if (team) sender = { phone: team, name: this.senderName(m), is_mentor: true }
+      else sender = { phone: this.rosterPhone(who), name: this.senderName(m), is_mentor: false }
     }
     const isAudio = m.kind === 'audio'
     const transcribed = isAudio && m.transcriptStatus === 'done' && !!m.transcript
