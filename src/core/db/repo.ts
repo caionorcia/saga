@@ -10,7 +10,8 @@ import { CopilotoRepo } from './copilotoRepo'
 import { FollowupRepo } from './followupRepo'
 import { ConvoRepo } from './convoRepo'
 import { recentSince } from '../recent'
-import { isRealName } from '../wa/jid'
+import { isLidJid, isPnJid, isRealName, personJid } from '../wa/jid'
+import { PERSON_FALLBACK, hasRawMention, replaceMentions } from '../../shared/names'
 import type { GroupAnswer, ReasonCode, ReplyDecision, ReplyDecisionSource, ReplyReasonCode, ReplyVerdict, Verdict } from '../../shared/feedback'
 
 /** Qualidade da fonte do nome guardado em `push_name` (maior vence; empate: o mais novo). */
@@ -132,6 +133,11 @@ export interface MessageRow {
   ts: number
   kind: 'text' | 'audio' | 'other'
   text: string | null
+  /**
+   * v0.12.5: o texto como aparece na tela e nos pedidos à IA: as menções `@<número>` viram `@<nome>`. Só quando muda;
+   * `text` continua como chegou (o banco, o Copiloto e a citação no envio usam o original). Use `shownText(m)`.
+   */
+  shownText?: string
   mediaKeyJson: string | null
   durationSec: number | null
   audioPath: string | null
@@ -415,7 +421,20 @@ function parseStrings(json: string | null | undefined): string[] {
   }
 }
 
-function toMessage(r: Row, team?: ReadonlySet<string>): MessageRow {
+/** Sem o resolvedor de nomes (nunca o número de um @lid). */
+function fallbackSenderLabel(r: Row): string {
+  const n = [r.s_custom, r.s_rank >= NAME_RANK.profile ? r.s_push : null, r.sender_name, r.s_push].find((x) => isRealName(x))
+  return n ? n.trim() : r.sender_pn ? formatPhone(r.sender_pn) : PERSON_FALLBACK
+}
+
+/** v0.12.5: os nomes de uma leitura (memória só dessa leitura): de quem mandou e das menções no texto. */
+interface NameLookup {
+  sender(r: Row): string
+  text(r: Row): string | undefined
+}
+
+function toMessage(r: Row, team?: ReadonlySet<string>, names?: NameLookup): MessageRow {
+  const shown = names?.text(r)
   const fromTeam =
     !!team && team.size > 0 && r.from_me !== 1 && typeof r.jid === 'string' && r.jid.endsWith('@g.us') && (team.has(r.sender_jid) || team.has(r.sender_pn))
   return {
@@ -425,6 +444,7 @@ function toMessage(r: Row, team?: ReadonlySet<string>): MessageRow {
     ts: r.ts,
     kind: r.kind,
     text: r.text,
+    ...(shown !== undefined && shown !== r.text ? { shownText: shown } : {}),
     mediaKeyJson: r.media_key_json,
     durationSec: r.duration_sec,
     audioPath: r.audio_path,
@@ -434,9 +454,7 @@ function toMessage(r: Row, team?: ReadonlySet<string>): MessageRow {
     senderJid: r.sender_jid ?? null,
     senderPn: r.sender_pn ?? null,
     senderName: r.sender_name ?? null,
-    senderLabel: r.sender_jid
-      ? (r.s_custom ?? (r.s_rank >= NAME_RANK.profile ? r.s_push : null) ?? r.sender_name ?? r.s_push ?? formatPhone(r.sender_pn ?? r.sender_jid))
-      : null,
+    senderLabel: r.sender_jid ? (names ? names.sender(r) : fallbackSenderLabel(r)) : null,
     mentionsMe: r.mentions_me === 1,
     mentionsOwner: r.mentions_owner === 1 ? true : r.mentions_owner === 0 ? false : null,
     waKeyJson: r.wa_key_json ?? null,
@@ -470,11 +488,16 @@ export function senderOf(m: Pick<MessageRow, 'senderJid' | 'senderPn'>): string 
   return m.senderPn ?? m.senderJid ?? null
 }
 
+/** v0.12.5: as formas da conta do mentor (`settings_kv`). */
+const OWN_JIDS_SETTING = 'wa.ownJids'
+
 /** Colunas extras do contato de quem mandou (grupos), para `senderLabel`. */
 const SENDER_COLS = 'sc.custom_name AS s_custom, sc.push_name AS s_push, sc.name_rank AS s_rank'
 
 /** `5547999998888@s.whatsapp.net` -> `+55 47 99999-8888` */
 export function formatPhone(jid: string): string {
+  // v0.12.5: o número de um @lid não é telefone (nunca aparece)
+  if (isLidJid(personJid(jid))) return PERSON_FALLBACK
   const digits = jid.split('@')[0].split(':')[0].replace(/\D/g, '')
   const m = /^55(\d{2})(\d{4,5})(\d{4})$/.exec(digits)
   if (m) return `+55 ${m[1]} ${m[2]}-${m[3]}`
@@ -534,9 +557,49 @@ export class Repo {
   // --- equipe da Saga (v0.12.0, contrato v1.5) ---
 
   private teamCache: Set<string> | null = null
+  private ownCache: Set<string> | null = null
 
-  private toMsg(r: Row): MessageRow {
-    return toMessage(r, this.teamJids())
+  private toMsg(r: Row, names: NameLookup = this.nameLookup()): MessageRow {
+    return toMessage(r, this.teamJids(), names)
+  }
+
+  /** Converte as linhas de uma leitura com uma memória de nomes só dela. */
+  private toMsgs(rows: Row[]): MessageRow[] {
+    const names = this.nameLookup()
+    return rows.map((r) => this.toMsg(r, names))
+  }
+
+  /** v0.12.5: os nomes de quem mandou e das menções, com memória só desta leitura. */
+  private nameLookup(): NameLookup {
+    const senders = new Map<string, string>()
+    const mentions = new Map<string, string>()
+    let own: ReadonlySet<string> | null = null
+    return {
+      sender: (r) => {
+        const key = `${r.sender_jid}|${r.sender_pn ?? ''}|${r.sender_name ?? ''}`
+        let v = senders.get(key)
+        if (v === undefined) {
+          v = this.personLabel([r.sender_pn, r.sender_jid], r.sender_name)
+          senders.set(key, v)
+        }
+        return v
+      },
+      text: (r) => {
+        if (r.kind !== 'text' || !hasRawMention(r.text)) return undefined
+        own ??= this.ownJids()
+        const mentioned = parseStrings(r.mentioned_json)
+        return replaceMentions(r.text as string, (d) => {
+          const forms = mentioned.filter((j) => j.split('@')[0] === d)
+          const key = `${d}|${forms.join(',')}`
+          let v = mentions.get(key)
+          if (v === undefined) {
+            v = this.mentionLabel(d, forms, own!)
+            mentions.set(key, v)
+          }
+          return v
+        })
+      }
+    }
   }
 
   /** Os JIDs de pessoa (telefone e @lid) da equipe da Saga neste computador (`team_jids`). */
@@ -691,6 +754,7 @@ export class Repo {
           ORDER BY b.last_ts IS NULL, b.last_ts DESC, b.jid`
       )
       .all(opts.includeHidden ? 1 : 0, kind, since) as Row[]
+    const label = (r: Row): string => (r.is_group === 1 ? UNNAMED_GROUP : this.personLabel([r.jid]))
     return rows.map((r) => {
       const waiting = r.last_from_me === 0 && r.last_ts >= since
       const answeredInGroup = waiting ? this.parseGroupAnswer(r.group_answer) : null
@@ -701,7 +765,7 @@ export class Repo {
         customName: r.custom_name,
         hidden: r.hidden === 1,
         notes: r.notes,
-        displayName: r.custom_name ?? r.push_name ?? (r.is_group === 1 ? UNNAMED_GROUP : formatPhone(r.jid)),
+        displayName: r.custom_name ?? (isRealName(r.push_name) ? r.push_name : null) ?? label(r),
         lastTs: r.last_ts,
         awaitingReply: waiting,
         isGroup: r.is_group === 1,
@@ -918,7 +982,8 @@ export class Repo {
    * número.
    */
   personName(jids: ReadonlyArray<string | null | undefined>): string | null {
-    const list = [...new Set(jids.filter((j): j is string => typeof j === 'string' && !!j))]
+    // v0.12.5: também pelas outras formas conhecidas da pessoa (os pares @lid ↔ telefone)
+    const list = [...new Set([...jids.filter((j): j is string => typeof j === 'string' && !!j), ...this.personForms(jids).forms])]
     if (list.length === 0) return null
     const rows = this.db
       .prepare(
@@ -930,6 +995,93 @@ export class Repo {
       .all(JSON.stringify(list)) as Row[]
     for (const r of rows) if (isRealName(r.name as string)) return (r.name as string).trim()
     return null
+  }
+
+  /**
+   * v0.12.5: todas as formas conhecidas de uma pessoa (telefone e @lid normalizados, pelos pares `lid_pn` nos dois
+   * sentidos) e o telefone, se conhecido.
+   */
+  private personForms(jids: ReadonlyArray<string | null | undefined>): { forms: string[]; pn: string | null } {
+    const forms = new Set<string>()
+    let pn: string | null = null
+    for (const raw of jids) {
+      const j = personJid(raw)
+      if (!j) continue
+      forms.add(j)
+      const p = isPnJid(j) ? j : personJid(this.pnForLid(j))
+      if (isPnJid(p)) {
+        pn ??= p
+        forms.add(p)
+      }
+    }
+    if (pn) for (const r of this.db.prepare('SELECT lid FROM lid_pn WHERE pn = ?').all(pn) as Row[]) forms.add(r.lid as string)
+    return { forms: [...forms], pn }
+  }
+
+  /**
+   * v0.12.5: o nome de uma pessoa para a tela, por qualquer das formas dela (sem cair no número): o nome que o mentor deu
+   * à conversa; o da agenda; o do perfil (notify/nome verificado); o pushName desta mensagem (`pushName`); o pushName de
+   * outras mensagens. null sem nome.
+   */
+  personDisplayName(jids: ReadonlyArray<string | null | undefined>, pushName?: string | null, forms = this.personForms(jids).forms): string | null {
+    if (forms.length === 0) return isRealName(pushName) ? pushName.trim() : null
+    const list = JSON.stringify(forms)
+    const custom = this.db
+      .prepare('SELECT custom_name FROM contacts WHERE jid IN (SELECT value FROM json_each(?1)) AND is_group = 0 AND custom_name IS NOT NULL')
+      .all(list) as Row[]
+    for (const r of custom) if (isRealName(r.custom_name as string)) return (r.custom_name as string).trim()
+    const rows = this.db
+      .prepare(
+        `SELECT name, rank FROM person_names WHERE jid IN (SELECT value FROM json_each(?1))
+         UNION ALL SELECT push_name AS name, name_rank AS rank FROM contacts
+          WHERE jid IN (SELECT value FROM json_each(?1)) AND is_group = 0 AND push_name IS NOT NULL
+         ORDER BY rank DESC`
+      )
+      .all(list) as Row[]
+    const named = rows.filter((r) => isRealName(r.name as string))
+    const best = named.find((r) => (r.rank as number) >= NAME_RANK.profile)
+    if (best) return (best.name as string).trim()
+    if (isRealName(pushName)) return pushName.trim()
+    return named.length ? (named[0].name as string).trim() : null
+  }
+
+  /**
+   * v0.12.5: o rótulo de uma pessoa na tela (o mesmo caminho em todo lugar): o nome (`personDisplayName`); senão o
+   * telefone formatado ("+55 47 99999-9999"), se conhecido; senão "Participante". Nunca o número de um @lid. Só local:
+   * o telefone de quem não é mentorado nunca vai ao Copiloto por aqui.
+   */
+  personLabel(jids: ReadonlyArray<string | null | undefined>, pushName?: string | null): string {
+    const { forms, pn } = this.personForms(jids)
+    return this.personDisplayName(jids, pushName, forms) ?? (pn ? formatPhone(pn) : PERSON_FALLBACK)
+  }
+
+  /**
+   * v0.12.5: o nome de uma menção `@<dígitos>` do texto. `forms`: as formas dessa pessoa na lista de menções da mensagem
+   * (quando guardada). Sem a lista: o @lid com esses dígitos e, se parecer telefone (até 13 dígitos), o telefone.
+   */
+  private mentionLabel(digits: string, forms: string[], own: ReadonlySet<string>): string {
+    const cands = forms.length ? forms : [`${digits}@lid`, ...(digits.length <= 13 ? [`${digits}@s.whatsapp.net`] : [])]
+    if (cands.some((j) => own.has(j))) return 'você'
+    const info = this.personForms(cands)
+    if (info.forms.some((j) => own.has(j))) return 'você'
+    return this.personDisplayName(cands, null, info.forms) ?? (info.pn ? formatPhone(info.pn) : PERSON_FALLBACK)
+  }
+
+  /** v0.12.5: as formas (telefone e @lid) da conta do mentor, para "@você" nas menções. */
+  ownJids(): ReadonlySet<string> {
+    this.ownCache ??= new Set(parseStrings(this.getSetting(OWN_JIDS_SETTING)))
+    return this.ownCache
+  }
+
+  /** v0.12.5: guarda as formas da conta do mentor (da conexão). `true` se mudou. */
+  setOwnJids(jids: ReadonlyArray<string | null | undefined>): boolean {
+    const next = [...new Set(jids.map(personJid).filter((j): j is string => !!j))].sort()
+    if (next.length === 0) return false
+    const cur = [...this.ownJids()].sort()
+    if (cur.length === next.length && cur.every((j, i) => j === next[i])) return false
+    this.setSetting(OWN_JIDS_SETTING, JSON.stringify(next))
+    this.ownCache = new Set(next)
+    return true
   }
 
   /** v0.10.1: o telefone guardado para um @lid (sem dispositivo), ou null. */
@@ -1254,7 +1406,7 @@ export class Repo {
           ORDER BY m.ts DESC, m.rowid DESC LIMIT ?2`
       )
       .all(jid, limit + 1) as Row[]
-    return { messages: rows.slice(0, limit).map((r) => this.toMsg(r)).reverse(), more: rows.length > limit }
+    return { messages: this.toMsgs(rows.slice(0, limit)).reverse(), more: rows.length > limit }
   }
 
   /** Grava a avaliação; uma por conversa e mensagem (mudar de ideia atualiza a mesma linha). Devolve o id. */
@@ -1360,7 +1512,7 @@ export class Repo {
          ORDER BY m.ts ASC, m.rid ASC`
       )
       .all(jid, limit ?? -1) as Row[]
-    return rows.map((r) => this.toMsg(r))
+    return this.toMsgs(rows)
   }
 
   /**
@@ -1498,6 +1650,7 @@ export class Repo {
       const rows = this.db
         .prepare(
           `SELECT m.id, m.jid, m.ts, m.from_me, m.kind, m.text, m.transcript, m.transcript_status, m.sender_jid, m.sender_pn, m.sender_name,
+                  m.mentioned_json,
                   ${SENDER_COLS}, c.custom_name AS c_custom, c.push_name AS c_push, c.is_group AS c_group,
                   bm25(messages_fts, 1.0, 0.4) AS rank
              FROM messages_fts
@@ -1509,9 +1662,10 @@ export class Repo {
             ORDER BY rank, m.ts DESC LIMIT ?6`
         )
         .all(match, f.kind, f.sinceTs, f.audioOnly ? 1 : 0, f.jid, limit) as Row[]
+      const names = this.nameLookup()
       return rows.map((r) => ({
-        message: this.toMsg(r),
-        contactName: r.c_custom ?? r.c_push ?? (r.c_group === 1 ? UNNAMED_GROUP : formatPhone(r.jid)),
+        message: this.toMsg(r, names),
+        contactName: r.c_custom ?? r.c_push ?? (r.c_group === 1 ? UNNAMED_GROUP : this.personLabel([r.jid])),
         isGroup: r.c_group === 1,
         rank: r.rank
       }))
@@ -1567,7 +1721,7 @@ export class Repo {
           ? rows.length
           : ((this.db.prepare(`SELECT COUNT(*) AS n FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid ${where}`).get(expr, list, fromTs, toTs) as Row)
               .n as number)
-      return { rows: rows.map((r) => this.toMsg(r)), total }
+      return { rows: this.toMsgs(rows), total }
     } catch {
       return { rows: [], total: 0 }
     }

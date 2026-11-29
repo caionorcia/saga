@@ -1,3 +1,4 @@
+import { shownText } from '../shared/names'
 import { EventEmitter } from 'node:events'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
@@ -224,7 +225,7 @@ function toView(m: MessageRow): MessageView {
     fromMe: m.fromMe,
     ts: m.ts,
     kind: m.kind,
-    text: m.text,
+    text: shownText(m),
     durationSec: m.durationSec,
     hasAudio: !!m.audioPath,
     transcript: m.transcript,

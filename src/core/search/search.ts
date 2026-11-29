@@ -2,6 +2,7 @@
  * Busca geral (v0.3.1): procura a pergunta do mentor em todas as mensagens e transcrições e agrupa por conversa.
  * Tudo local (SQLite FTS5); nada sai do computador.
  */
+import { shownText } from '../../shared/names'
 import type { MessageRow, MessageSearchFilter, MessageSearchRow, Repo } from '../db/repo'
 import {
   SEARCH_LIMITS,
@@ -17,7 +18,7 @@ const DAY_MS = 86_400_000
 
 /** O texto procurado da mensagem: o texto, ou a transcrição do áudio. */
 export function bodyOf(m: MessageRow): string {
-  return [m.text, m.transcript].filter((x): x is string => !!x && !!x.trim()).join(' ')
+  return [shownText(m), m.transcript].filter((x): x is string => !!x && !!x.trim()).join(' ')
 }
 
 export function resolveFilters(f: SearchFilters, now: number): MessageSearchFilter {

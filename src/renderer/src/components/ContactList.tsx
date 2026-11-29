@@ -1,3 +1,4 @@
+import { shownName } from '../../../shared/names'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Contact, ContactKind } from '../../../shared/api'
 import { alertSeverity } from '../../../shared/triage'
@@ -399,13 +400,13 @@ export function ContactList({ selected, onSelect, request, onOpenHit }: Props) {
                 </span>
               ) : (
                 <span className="avatar" aria-hidden="true">
-                  {initials(c.displayName)}
+                  {initials(shownName(c.displayName))}
                 </span>
               )}
               <span className="contact-text">
                 {c.isGroup && <span className="sr-only">Grupo: </span>}
-                <span className="contact-name" title={c.displayName}>
-                  {c.displayName}
+                <span className="contact-name" title={shownName(c.displayName)}>
+                  {shownName(c.displayName)}
                 </span>
                 <span className="contact-sub">
                   {c.hidden

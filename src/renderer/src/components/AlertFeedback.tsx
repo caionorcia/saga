@@ -1,3 +1,4 @@
+import { shownName } from '../../../shared/names'
 import { useEffect, useRef, useState } from 'react'
 import type { Alert, AlertKind, MessageView, RateReason } from '../../../shared/api'
 import {
@@ -146,7 +147,7 @@ export function MissedAlertDialog({
         <option value="">Nenhuma em especial</option>
         {recent.map((m) => (
           <option key={m.id} value={m.id}>
-            {formatTime(m.ts)} — {m.senderName ? `${m.senderName}: ` : ''}
+            {formatTime(m.ts)} — {m.senderName ? `${shownName(m.senderName)}: ` : ''}
             {excerpt(m)}
           </option>
         ))}

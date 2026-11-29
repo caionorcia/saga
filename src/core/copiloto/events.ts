@@ -8,7 +8,7 @@
  *   casa; grupo excluído à mão ("Não enviar este grupo ao Copiloto") nunca vira evento. Quem manda no grupo: mentorado →
  *   telefone + nome; equipe → telefone + nome + `is_mentor: true`; qualquer outro → só o nome de WhatsApp.
  */
-import { senderOf, type ContactRow, type MessageRow, type Repo } from '../db/repo'
+import { formatPhone, senderOf, type ContactRow, type MessageRow, type Repo } from '../db/repo'
 import { isRealName, personJid, resolvePnJid } from '../wa/jid'
 import { REPLY_REASON_LABELS, type ReplyReasonCode } from '../../shared/feedback'
 import {
@@ -158,6 +158,14 @@ export class EventBuilder {
     }
   }
 
+  private personNameOf(jid: string): string | null {
+    try {
+      return this.deps.repo.personName([jid, resolvePnJid(jid, this.deps.pnForLid)])
+    } catch {
+      return null
+    }
+  }
+
   /** O telefone (normalizado) se for de mentorado (no roster e fora da equipe), ou null. */
   private rosterPhone(jid: string | null | undefined): string | null {
     const p = this.phoneOf(jid)
@@ -202,7 +210,8 @@ export class EventBuilder {
     }
     const phone = this.rosterPhone(jid)
     if (!phone) return null
-    return { key: chatKey(jid), kind: 'individual', name: c.name, phones: [phone] }
+    // v0.12.5: conversa pelo @lid sem nome guardado: o nome de WhatsApp da pessoa, senão o telefone (é mentorado)
+    return { key: chatKey(jid), kind: 'individual', name: c.name ?? this.personNameOf(jid) ?? formatPhone(`${phone}@s.whatsapp.net`), phones: [phone] }
   }
 
   /** v0.9.0: a mensagem está dentro da janela que vai ao Copiloto (os últimos 30 dias). */

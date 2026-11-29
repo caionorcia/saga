@@ -6,6 +6,7 @@
  * - O mentor corrige ("Não precisa responder" / "Precisa sim") e confirma (👍); cada avaliação vira exemplo para a IA.
  * A decisão vale só para a última mensagem do contato: uma mensagem nova dele recomeça tudo.
  */
+import { shownText } from '../../shared/names'
 import { groupAnswerReason, mentorSide, type MessageRow, type Repo, type ReplyFeedbackRow } from '../db/repo'
 import {
   REASON_TEXT_MAX,
@@ -121,7 +122,7 @@ function isNameLike(raw: string, w: string): boolean {
  */
 function asksSomething(m: MessageRow): boolean {
   if (isAckOnly(m)) return false
-  const text = m.kind === 'audio' ? (m.transcriptStatus === 'done' ? m.transcript : null) : m.text
+  const text = m.kind === 'audio' ? (m.transcriptStatus === 'done' ? m.transcript : null) : shownText(m)
   if (m.kind === 'audio' && !text) return true
   if (!text) return false
   if (text.includes('?')) return true

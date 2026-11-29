@@ -1,3 +1,4 @@
+import { shownText } from '../../shared/names'
 import type { MessageRow } from '../db/repo'
 import type { Example } from '../memory/memory'
 import type { KbContext } from '../kb/retrieve'
@@ -97,7 +98,7 @@ export function render(m: MessageRow, isGroup = false): string {
       ? `${m.senderLabel?.trim() || 'Participante'}${m.mentionsMe ? ' (menciona você)' : ''}`
       : 'Mentorado'
   let body: string
-  if (m.kind === 'text') body = m.text?.trim() || '[mensagem vazia]'
+  if (m.kind === 'text') body = shownText(m)?.trim() || '[mensagem vazia]'
   else if (m.kind === 'audio') {
     if (m.transcriptStatus === null) body = '[áudio ainda sendo transcrito]'
     else body = m.transcriptStatus === 'done' && m.transcript?.trim() ? `[áudio transcrito] ${m.transcript.trim()}` : '[áudio indisponível]'

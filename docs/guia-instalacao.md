@@ -347,6 +347,10 @@ Ao desligar, a fila deste computador é apagada. O que já foi enviado continua 
   o histórico chega outra vez e as mensagens vão de novo ao Copiloto, sem duplicar. Uns 10 minutos depois, a linha
   **Remetentes dos grupos** em Configurações mostra a contagem nova.
 
+#### Nomes nas conversas (versão 0.12.5)
+
+- Onde antes aparecia um número comprido no lugar do nome (nas conversas, nos grupos e nas menções com @), agora aparece o nome da pessoa; sem nome conhecido, o telefone; sem os dois, **Participante**.
+
 #### Correção (versão 0.12.4)
 
 - **Não precisa responder** e a análise das conversas às vezes falhavam com a integração do Copiloto ligada ("UNIQUE constraint failed"). Corrigido; se um erro do banco aparecer de novo, o aviso diz "Erro interno ao salvar (banco)" e o diagnóstico leva o detalhe.

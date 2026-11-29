@@ -8,6 +8,7 @@
  * - Pedido que só o mentor decide (dinheiro, contrato, exceções, reclamações): sem rascunho, "precisa de você".
  * - Mesma corrente de IA, limitador e teto diário das sugestões. Registro: só contagens.
  */
+import { shownText } from '../../shared/names'
 import type { Clock } from '../clock'
 import type { MessageRow } from '../db/repo'
 import type { Example } from '../memory/memory'
@@ -89,7 +90,7 @@ export function linksIn(s: string): string[] {
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s)
 
 function body(m: MessageRow): string {
-  if (m.kind === 'text') return m.text?.trim() || '[mensagem vazia]'
+  if (m.kind === 'text') return shownText(m)?.trim() || '[mensagem vazia]'
   if (m.kind === 'audio') {
     if (m.transcriptStatus === null) return '[áudio ainda sendo transcrito]'
     return m.transcriptStatus === 'done' && m.transcript?.trim() ? `[áudio transcrito] ${m.transcript.trim()}` : '[áudio indisponível]'

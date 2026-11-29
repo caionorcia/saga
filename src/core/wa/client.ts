@@ -1194,6 +1194,12 @@ export class WhatsAppClient extends EventEmitter {
     const { repo, queue } = this.deps
     const me = this.auth?.state.creds.me as { id?: string; lid?: string } | undefined
     const opts = { ownJid: me?.id, ownLid: me?.lid }
+    // v0.12.5: as formas da minha conta ficam guardadas (as menções a mim aparecem como "@você")
+    try {
+      repo.setOwnJids([me?.id, me?.lid])
+    } catch {
+      // só melhora as menções
+    }
     const bound = this.anchorBound()
     // 1) normaliza e resolve @lid → telefone (pode consultar o armazenamento do Baileys)
     const ready: Array<{ n: NormalizedMessage; lid: string; pushName: string | null }> = []
@@ -1274,6 +1280,11 @@ export class WhatsAppClient extends EventEmitter {
         // v0.11.2: o nome de quem mandou no grupo (pushName da mensagem) fica guardado para essa pessoa
         if (n.isGroup && n.senderName) {
           for (const j of [n.senderJid, n.senderPn]) if (j) repo.savePersonName(j, n.senderName, NAME_RANK.push)
+        }
+        // v0.12.5: o pushName da conversa individual também fica para a pessoa, pelo telefone e pelo @lid (os nomes de quem
+        // aparece nos grupos e nas menções saem daqui)
+        if (!n.isGroup && pushName) {
+          for (const j of new Set([n.jid, lid])) repo.savePersonName(j, pushName, NAME_RANK.push)
         }
         if (repo.insertMessage(n)) fresh.push(n)
       }

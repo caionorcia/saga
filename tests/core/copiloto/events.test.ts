@@ -27,6 +27,10 @@ describe('Copiloto: filtro de mentorados', () => {
   it('@lid: usa o telefone que o app conhece; sem telefone, não entra', () => {
     ctx.add(CAIO_LID)
     expect(b.chat(CAIO_LID)?.phones).toEqual([CAIO_PHONE])
+    // v0.12.5: o nome da conversa pelo @lid nunca é o número do @lid: o nome guardado da pessoa, senão o telefone
+    expect(b.chat(CAIO_LID)?.name).not.toMatch(/\d{12,}/)
+    ctx.repo.savePersonName(CAIO, 'Caio Teste', 2)
+    expect(new EventBuilder({ repo: ctx.repo, roster, pnForLid: (lid) => (lid === CAIO_LID ? CAIO : null) }).chat(CAIO_LID)?.name).toBe('Caio Teste')
     const noMap = new EventBuilder({ repo: ctx.repo, roster })
     expect(noMap.chat(CAIO_LID)).toBeNull()
   })

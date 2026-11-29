@@ -437,5 +437,6 @@ export class CopilotoRepo {
 
 function toChat(r: Row): ChatBasic {
   const isGroup = r.is_group === 1
-  return { jid: r.jid, isGroup, name: r.custom_name ?? r.push_name ?? (isGroup ? null : formatPhone(r.jid)) }
+  // v0.12.5: conversa individual pelo @lid sem nome: sem nome aqui (o número do @lid nunca vira nome)
+  return { jid: r.jid, isGroup, name: r.custom_name ?? r.push_name ?? (isGroup || r.jid.endsWith('@lid') ? null : formatPhone(r.jid)) }
 }

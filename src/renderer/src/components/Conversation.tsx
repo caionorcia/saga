@@ -1,3 +1,4 @@
+import { hideRawMentions, shownName } from '../../../shared/names'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Alert, AlertKind, Analysis, Contact, FeedbackResult, MessageView, ReplyDecision, ReplyReason } from '../../../shared/api'
 import { feedbackErrorText } from '../../../shared/feedbackErrors'
@@ -243,11 +244,11 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
           </span>
         ) : (
           <span className="avatar" aria-hidden="true">
-            {initials(contact.displayName)}
+            {initials(shownName(contact.displayName))}
           </span>
         )}
         <div>
-          <h2>{contact.displayName}</h2>
+          <h2>{shownName(contact.displayName)}</h2>
           {contact.isGroup && <p className="muted small">Grupo</p>}
           {contact.notes && <p className="muted small conv-notes">{contact.notes}</p>}
         </div>
@@ -380,7 +381,7 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
               )}
               <Bubble
                 m={m}
-                sender={showSender ? (m.senderName ?? 'Participante') : null}
+                sender={showSender ? shownName(m.senderName) : null}
                 group={contact.isGroup}
                 highlighted={highlight === m.id}
               />
@@ -567,7 +568,7 @@ function Bubble({ m, sender, group, highlighted }: { m: MessageView; sender: str
         </p>
       )}
       {group && m.mentionsMe && <p className="bubble-mention">menciona você</p>}
-      {m.kind === 'audio' ? <AudioBody m={m} /> : <p className="bubble-text">{m.text ?? 'Mensagem sem texto (imagem, vídeo ou outro tipo).'}</p>}
+      {m.kind === 'audio' ? <AudioBody m={m} /> : <p className="bubble-text">{(m.text !== null ? hideRawMentions(m.text) : null) ?? 'Mensagem sem texto (imagem, vídeo ou outro tipo).'}</p>}
       <time className="bubble-time">{formatTime(m.ts)}</time>
     </div>
   )

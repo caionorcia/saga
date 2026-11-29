@@ -1,3 +1,4 @@
+import { shownText } from '../../shared/names'
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
 import { systemClock, type Clock } from '../clock'
@@ -211,7 +212,7 @@ const NO_MENTOR_REPLY_LIMIT = 40
 const GROUP_NEW_LIMIT = 40
 
 function textOf(m: MessageRow): string {
-  return (m.kind === 'text' ? m.text : m.transcriptStatus === 'done' ? m.transcript : null) ?? ''
+  return (m.kind === 'text' ? shownText(m) : m.transcriptStatus === 'done' ? m.transcript : null) ?? ''
 }
 
 /** As mensagens usadas na análise de um contato. */

@@ -1,3 +1,4 @@
+import { shownName } from '../../../shared/names'
 import { forwardRef, useEffect, useRef, useState } from 'react'
 import type { Contact, SearchFilters, SearchResult, SearchSummaryResult } from '../../../shared/api'
 import type { SearchHit, SearchKind, SearchPeriod, SearchSnippet } from '../../../shared/search'
@@ -296,7 +297,7 @@ export function SearchResults({ query, onOpenHit, onOpenChat }: ResultsProps) {
 }
 
 function HitButton({ hit, isGroup, onOpen }: { hit: SearchHit; isGroup: boolean; onOpen: () => void }) {
-  const who = hit.fromMe ? 'Você' : isGroup ? (hit.senderName ?? 'Participante') : null
+  const who = hit.fromMe ? 'Você' : isGroup ? shownName(hit.senderName) : null
   return (
     <button type="button" className="gs-hit" onClick={onOpen} title="Abrir a conversa nesta mensagem">
       <span className="gs-hit-meta">
