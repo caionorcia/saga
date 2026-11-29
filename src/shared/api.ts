@@ -87,6 +87,11 @@ export interface AppState {
   retryAt: number | null
   /** `queue.failed > 0` → "Tentar de novo" (`retryFailedJobs`) */
   queue: QueueStats
+  /**
+   * v0.12.3: áudios com falha de vez (baixar ou transcrever): "N áudios com falha · Tentar de novo · Dispensar".
+   * Ausente (estado antigo): vale `queue.failed`.
+   */
+  failedAudios?: number
   /** pausado pelo usuário (ou por desconexão definitiva) → "Retomar" (`resumeAll`) */
   paused: boolean
   /** menos de 1 GB livre: downloads pausados → "Retomar" (`resumeAll`) re-checa o disco */
@@ -144,6 +149,8 @@ export interface MessageView {
    * mostra "🎤 áudio" com "Transcrever" (`transcribeAudio(id)`).
    */
   onDemand?: boolean
+  /** v0.12.3: transcrição dispensada pelo mentor: "🎤 áudio (transcrição dispensada)" com "Transcrever" */
+  transcriptDismissed?: boolean
 }
 
 /** v0.9.0: uma página da conversa (as mais novas, em ordem cronológica) e se há mensagens mais antigas. */
@@ -287,6 +294,8 @@ export interface SagaApi {
   manualReconnect(): Promise<void>
   /** devolve quantos jobs voltaram para a fila */
   retryFailedJobs(): Promise<number>
+  /** v0.12.3: "Dispensar" os áudios com falha (saem do contador; "Transcrever" na conversa tenta de novo). Quantos. */
+  dismissFailedAudios(): Promise<number>
   /** baixa a nova versão (instala ao fechar o app); sem efeito se não houver atualização */
   downloadUpdate(): Promise<void>
   /** "Verificar agora": procura uma versão nova já e devolve o resultado (espera a procura terminar) */
@@ -422,6 +431,7 @@ export const INVOKE_METHODS = [
   'resumeAll',
   'manualReconnect',
   'retryFailedJobs',
+  'dismissFailedAudios',
   'downloadUpdate',
   'checkForUpdates',
   'installUpdate',

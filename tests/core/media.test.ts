@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { join, resolve, sep } from 'node:path'
-import { audioFileId, audioUrlFor, resolveMediaPath } from '../../src/core/media'
+import { audioFileId, audioUrlFor, isPermanentMediaError, resolveMediaPath } from '../../src/core/media'
 
 const MEDIA = resolve('/dados/saga/media')
 
@@ -35,5 +35,25 @@ describe('saga-media://', () => {
     'não é url'
   ])('recusa %s', (url) => {
     expect(resolveMediaPath(MEDIA, url)).toBeNull()
+  })
+})
+
+describe('isPermanentMediaError (v0.12.3)', () => {
+  const boom = (statusCode: number, message = 'Failed to fetch stream') => Object.assign(new Error(message), { output: { statusCode } })
+  it.each([400, 403, 404, 410])('HTTP %i da mídia: permanente', (code) => {
+    expect(isPermanentMediaError(boom(code))).toBe(true)
+  })
+  it.each(['Cannot derive from empty media key', 'No valid media URL or directPath present in message', 'bad decrypt', 'Unsupported state or unable to authenticate data', 'media not found'])(
+    '"%s": permanente',
+    (msg) => expect(isPermanentMediaError(new Error(msg))).toBe(true)
+  )
+  it('código do OpenSSL (descriptografia): permanente', () => {
+    expect(isPermanentMediaError(Object.assign(new Error('x'), { code: 'ERR_OSSL_BAD_DECRYPT' }))).toBe(true)
+  })
+  it.each([500, 502, 503, 429])('HTTP %i: passageiro', (code) => expect(isPermanentMediaError(boom(code))).toBe(false))
+  it('rede e prazo: passageiros', () => {
+    expect(isPermanentMediaError(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }))).toBe(false)
+    expect(isPermanentMediaError(new Error('tempo esgotado (120 s)'))).toBe(false)
+    expect(isPermanentMediaError(null)).toBe(false)
   })
 })

@@ -17,6 +17,8 @@ interface Props {
 export function StatusBar({ state, onOpenSettings, settingsOpen, onShowAwaiting, onOpenSendHours }: Props) {
   const [busy, setBusy] = useState(false)
   const { conn, paused, diskLow, queue } = state
+  // v0.12.3: só os áudios (baixar/transcrever); estado antigo sem o campo: todos os jobs falhos
+  const failedAudios = state.failedAudios ?? queue.failed
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (conn !== 'waiting_retry') return
@@ -71,11 +73,20 @@ export function StatusBar({ state, onOpenSettings, settingsOpen, onShowAwaiting,
           </button>
         )}
         {downloads && <span>{downloads}</span>}
-        {queue.failed > 0 && (
+        {failedAudios > 0 && (
           <span className="status-failed">
-            {queue.failed} {queue.failed === 1 ? 'áudio' : 'áudios'} com falha
+            {failedAudios} {failedAudios === 1 ? 'áudio' : 'áudios'} com falha
             <button type="button" className="btn btn-small" disabled={busy} onClick={() => run(() => window.saga.retryFailedJobs())}>
               Tentar de novo
+            </button>
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={busy}
+              title="Tira estes áudios do aviso. Na conversa, cada um fica com &quot;Transcrever&quot; para tentar depois."
+              onClick={() => run(() => window.saga.dismissFailedAudios())}
+            >
+              Dispensar
             </button>
           </span>
         )}

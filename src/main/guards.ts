@@ -288,6 +288,7 @@ const RULES: Record<InvokeMethod, (a: unknown[]) => boolean> = {
   resumeAll: () => true,
   manualReconnect: () => true,
   retryFailedJobs: () => true,
+  dismissFailedAudios: (a) => a.length === 0,
   downloadUpdate: () => true,
   checkForUpdates: (a) => a.length === 0,
   installUpdate: (a) => a.length === 0,

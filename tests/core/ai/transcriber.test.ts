@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FakeClock } from '../../../src/core/clock'
@@ -9,7 +9,9 @@ import { DeferJobError, JobQueue, type JobType } from '../../../src/core/queue/q
 import { LIMITS, RateLimiter } from '../../../src/core/queue/limiter'
 import { CostTracker, OPENAI_TRANSCRIBE_USD_PER_MIN } from '../../../src/core/ai/budget'
 import {
+  MAX_TRANSCRIBE_BYTES,
   NETWORK_RETRY_MS,
+  PermanentAudioError,
   RateLimitedError,
   createTranscriber,
   isNetworkError,
@@ -92,6 +94,32 @@ describe('createTranscriber', () => {
     expect(err).not.toBeInstanceOf(DeferJobError)
     expect(err.message).toContain('503')
     expect(err.message).not.toContain('gsk_secret')
+  })
+
+  it.each([400, 413, 415, 422])('v0.12.3: %i (o provedor recusou o arquivo) -> PermanentAudioError', async (status) => {
+    const f = fakeFetch({ status, body: '{"error":{"message":"could not process file"}}' })
+    const err = await createTranscriber('openai', 'sk-x', f.impl).transcribe(file, 5).catch((e) => e)
+    expect(err).toBeInstanceOf(PermanentAudioError)
+  })
+
+  it('v0.12.3: 400 de modelo aposentado (Groq) troca de modelo, não é PermanentAudioError', async () => {
+    let n = 0
+    const impl = (async (url: any) => {
+      if (String(url).endsWith('/models')) return new Response('', { status: 500 })
+      n++
+      return n === 1
+        ? new Response('{"error":{"code":"model_decommissioned"}}', { status: 400 })
+        : new Response('oi', { status: 200 })
+    }) as unknown as typeof fetch
+    expect(await createTranscriber('groq', 'k', impl).transcribe(file, 5)).toBe('oi')
+  })
+
+  it('v0.12.3: arquivo acima de 25 MB -> PermanentAudioError sem chamar a API', async () => {
+    truncateSync(file, MAX_TRANSCRIBE_BYTES + 1)
+    const f = fakeFetch({ status: 200, body: 'x' })
+    const err = await createTranscriber('openai', 'sk-x', f.impl).transcribe(file, 5).catch((e) => e)
+    expect(err).toBeInstanceOf(PermanentAudioError)
+    expect(f.calls).toHaveLength(0)
   })
 
   it('401 -> erro identificável (InvalidKeyError)', async () => {
@@ -197,6 +225,17 @@ describe('registerTranscribeHandler', () => {
     const job = repo.listJobs('pending')[0]
     expect(job.attempts).toBe(0)
     expect(job.nextRunAt).toBe(T0 + 30_000)
+  })
+
+  it('v0.12.3: PermanentAudioError -> unavailable na primeira vez, job concluído (não vira "áudio com falha")', async () => {
+    const t = fakeTranscriber(async () => {
+      throw new PermanentAudioError('o provedor recusou o áudio: HTTP 413 (groq)')
+    })
+    registerTranscribeHandler({ queue: q, repo, getTranscriber: () => t })
+    await run()
+    expect(t.calls).toBe(1)
+    expect(msg().transcriptStatus).toBe('unavailable')
+    expect(repo.jobCounts()).toMatchObject({ done: 1, failed: 0, pending: 0 })
   })
 
   it('erro 5xx: consome tentativa (backoff normal)', async () => {

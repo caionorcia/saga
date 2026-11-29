@@ -32,6 +32,7 @@ export const DEFAULT_STATE: AppState = {
   qr: null,
   retryAt: null,
   queue: { pending: 0, running: 0, failed: 1, done: 340, paused: false, nextRunAt: null },
+  failedAudios: 1,
   paused: false,
   diskLow: false,
   transcribePaused: false,
@@ -967,6 +968,15 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     retryFailedJobs: async () => {
       const n = state.queue.failed
       state.queue = { ...state.queue, failed: 0 }
+      state.failedAudios = 0
+      emitState()
+      return n
+    },
+    dismissFailedAudios: async () => {
+      record('dismissFailedAudios', [], state.failedAudios ?? 0)
+      const n = state.failedAudios ?? 0
+      state.queue = { ...state.queue, failed: 0 }
+      state.failedAudios = 0
       emitState()
       return n
     },

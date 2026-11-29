@@ -18,7 +18,7 @@ import type { Clock } from '../clock'
 import { NAME_RANK, type LidPnSource, type Repo } from '../db/repo'
 import type { SendRow } from '../db/sendRepo'
 import { ONE_GB, hasFreeSpace } from '../disk'
-import { audioFileId } from '../media'
+import { audioFileId, isPermanentMediaError } from '../media'
 import { recentSince } from '../recent'
 import type { RateLimiter } from '../queue/limiter'
 import { DeferJobError, type JobQueue } from '../queue/queue'
@@ -1338,8 +1338,9 @@ export class WhatsAppClient extends EventEmitter {
         // sem ctx/reuploadRequest: nunca pedir ao celular do remetente para reenviar a mídia
         buf = await this.download(msg, 'buffer', signal ? { options: { signal } } : {})
       } catch (e) {
-        const code = statusOf(e)
-        if (code === 404 || code === 410) {
+        // v0.12.3: mídia expirada/apagada, sem chave ou que não descriptografa: indisponível (não é "áudio com falha")
+        if (isPermanentMediaError(e)) {
+          this.diag('audio_unavailable', `download sem volta${statusOf(e) !== undefined ? ` (código ${statusOf(e)})` : ''}`)
           repo.setTranscript(row.id, null, 'unavailable')
           return
         }

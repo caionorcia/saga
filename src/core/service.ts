@@ -229,6 +229,7 @@ function toView(m: MessageRow): MessageView {
     hasAudio: !!m.audioPath,
     transcript: m.transcript,
     transcriptStatus: m.transcriptStatus,
+    ...(m.transcriptDismissed ? { transcriptDismissed: true } : {}),
     senderJid: m.senderJid,
     senderName: m.senderLabel,
     mentionsMe: m.mentionsMe
@@ -771,6 +772,7 @@ export class SagaService extends EventEmitter {
       qr: this.qr,
       retryAt: this.wa.getRetryAt?.() ?? null,
       queue: this.queue.stats(),
+      failedAudios: this.repo.failedAudioCount(),
       paused: this.queue.isPaused(),
       diskLow: this.wa.isDiskLow(),
       transcribePaused: this.queue.isTypePaused('transcribe'),
@@ -1115,8 +1117,9 @@ export class SagaService extends EventEmitter {
    */
   async transcribeAudio(id: string): Promise<boolean> {
     const m = this.repo.getMessage(id)
-    if (!m || m.kind !== 'audio' || (m.transcriptStatus !== null && m.transcriptStatus !== 'failed')) return false
-    if (m.transcriptStatus === 'failed') this.repo.clearTranscriptStatus(id)
+    // v0.12.3: o dispensado ("transcrição dispensada") também pode ser pedido de novo
+    if (!m || m.kind !== 'audio' || (m.transcriptStatus !== null && m.transcriptStatus !== 'failed' && !m.transcriptDismissed)) return false
+    if (m.transcriptStatus !== null) this.repo.clearTranscriptStatus(id)
     if (m.audioPath && existsSync(m.audioPath)) {
       this.queue.requeue('transcribe', `transcribe:${m.id}`, { id: m.id, durationSec: m.durationSec, ts: m.ts }, ON_DEMAND_PRIORITY, { revive: true })
     } else {
@@ -1435,6 +1438,25 @@ export class SagaService extends EventEmitter {
     for (const j of failed) this.queue.retryFailed(j.id)
     this.markState()
     return failed.length
+  }
+
+  /**
+   * v0.12.3: "Dispensar" na barra de cima: os áudios com falha saem do contador e ficam "transcrição dispensada" (com
+   * "Transcrever" na conversa). O Copiloto recebe a mensagem de novo (mesmo id) com `transcription_status` 'unavailable'.
+   * Devolve quantos áudios foram dispensados.
+   */
+  async dismissFailedAudios(): Promise<number> {
+    const ids = this.repo.dismissFailedAudios()
+    const jids = new Set<string>()
+    for (const id of ids) {
+      const m = this.repo.getMessage(id)
+      if (m) jids.add(m.jid)
+    }
+    for (const jid of jids) this.markMessages(jid)
+    if (ids.length) this.diag('audio_dismissed', `${ids.length} áudio(s) com falha dispensado(s)`)
+    if (this.copiloto.enabled()) this.copiloto.kick()
+    this.markState()
+    return ids.length
   }
 
   // --- envio direto (v0.4.0) ---

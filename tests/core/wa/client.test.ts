@@ -993,8 +993,16 @@ describe('WhatsAppClient', () => {
       expect(repo.listJobs('pending').filter((j) => j.type === 'transcribe')).toEqual([])
     })
 
-    it.each([404, 410])('mídia expirada (%i) → unavailable, sem nova tentativa', async (code) => {
+    it.each([403, 404, 410])('mídia expirada (%i) → unavailable, sem nova tentativa', async (code) => {
       download.mockRejectedValueOnce(Object.assign(new Error('Failed to fetch stream'), { output: { statusCode: code } }))
+      await queue.tick()
+      expect(repo.getMessage('AUD1')!.transcriptStatus).toBe('unavailable')
+      expect(repo.listJobs('done').map((j) => j.key)).toEqual(['AUD1'])
+      expect(repo.listJobs('pending')).toEqual([])
+    })
+
+    it.each(['Cannot derive from empty media key', 'bad decrypt'])('v0.12.3: "%s" → unavailable, sem nova tentativa', async (msg) => {
+      download.mockRejectedValueOnce(new Error(msg))
       await queue.tick()
       expect(repo.getMessage('AUD1')!.transcriptStatus).toBe('unavailable')
       expect(repo.listJobs('done').map((j) => j.key)).toEqual(['AUD1'])

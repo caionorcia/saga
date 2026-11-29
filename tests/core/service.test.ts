@@ -247,6 +247,48 @@ describe('SagaService', () => {
     })
   })
 
+  describe('v0.12.3: Dispensar os áudios com falha', () => {
+    const failAudio = (id: string) => {
+      repo.insertMessage({ id, jid: JID, fromMe: false, ts: NOW - 60_000, kind: 'audio', text: null, mediaKeyJson: null, durationSec: 9 })
+      repo.insertJobIgnore('download_audio', id, { id, ts: NOW - 60_000 }, 0)
+      const j = repo.listJobs('pending').find((x) => x.key === id)!
+      repo.markJobFailed(j.id, 3, 'Failed to fetch stream', null)
+      repo.setTranscript(id, null, 'failed')
+    }
+
+    it('o contador conta só os áudios; Dispensar tira do contador e a conversa mostra "dispensada"; Transcrever pede de novo', async () => {
+      repo.upsertContact({ jid: JID })
+      failAudio('AUD1')
+      repo.insertJobIgnore('fetch_profile', 'p', {}, 0)
+      const p = repo.listJobs('pending').find((x) => x.key === 'p')!
+      repo.markJobFailed(p.id, 3, 'x', null)
+      expect(service.state().failedAudios).toBe(1)
+      expect(service.state().queue.failed).toBe(2)
+
+      expect(await service.dismissFailedAudios()).toBe(1)
+      expect(service.state().failedAudios).toBe(0)
+      expect(repo.getMessage('AUD1')).toMatchObject({ transcriptStatus: 'unavailable', transcriptDismissed: true })
+      const [view] = await service.listMessages(JID)
+      expect(view).toMatchObject({ id: 'AUD1', transcriptStatus: 'unavailable', transcriptDismissed: true })
+      // nada mais a dispensar
+      expect(await service.dismissFailedAudios()).toBe(0)
+
+      expect(await service.transcribeAudio('AUD1')).toBe(true)
+      expect(repo.getMessage('AUD1')!.transcriptStatus).toBeNull()
+      expect(repo.getMessage('AUD1')!.transcriptDismissed).toBeUndefined()
+      expect(repo.listJobs('pending').map((j) => j.key)).toContain('AUD1')
+    })
+
+    it('áudio indisponível de verdade (não dispensado) não oferece Transcrever', async () => {
+      repo.upsertContact({ jid: JID })
+      repo.insertMessage({ id: 'AUD2', jid: JID, fromMe: false, ts: NOW - 60_000, kind: 'audio', text: null, mediaKeyJson: null, durationSec: 9 })
+      repo.setTranscript('AUD2', null, 'unavailable')
+      expect(await service.transcribeAudio('AUD2')).toBe(false)
+      const [view] = await service.listMessages(JID)
+      expect(view).not.toHaveProperty('transcriptDismissed')
+    })
+  })
+
   describe('mensagens', () => {
     it('toda mensagem minha de texto ingerida passa por reconcileSent', async () => {
       await service.start()

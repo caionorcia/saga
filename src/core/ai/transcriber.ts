@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import type { Repo } from '../db/repo'
 import { DeferJobError, type JobQueue } from '../queue/queue'
@@ -59,6 +59,23 @@ export class RateLimitedError extends DeferJobError {
 
 const DEFAULT_RETRY_AFTER_MS = 60_000
 
+/** v0.12.3: maior arquivo que a Groq (plano gratuito) e a OpenAI aceitam para transcrever. */
+export const MAX_TRANSCRIBE_BYTES = 25 * 1024 * 1024
+
+/**
+ * v0.12.3: o provedor recusou o próprio áudio (arquivo grande demais, formato que não aceita, arquivo que não é áudio
+ * válido): tentar de novo nunca resolve. O áudio fica "indisponível" (não conta como falha).
+ */
+export class PermanentAudioError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PermanentAudioError'
+  }
+}
+
+/** HTTP do provedor que diz "este arquivo não dá" (o 400 de modelo aposentado é tratado antes, trocando de modelo). */
+const PERMANENT_STATUS = new Set([400, 413, 415, 422])
+
 const PROVIDERS = {
   groq: { url: 'https://api.groq.com/openai/v1/audio/transcriptions' },
   openai: { url: 'https://api.openai.com/v1/audio/transcriptions', model: 'whisper-1' }
@@ -104,12 +121,14 @@ export function createTranscriber(
     if (res.status === 401) throw new InvalidKeyError()
     if (res.status === 429) throw new RateLimitedError(parseRetryAfterMs(res.headers.get('retry-after')))
     if (models && (await isModelGone(res))) throw new ModelNotFoundError(model)
+    if (PERMANENT_STATUS.has(res.status)) throw new PermanentAudioError(`o provedor recusou o áudio: HTTP ${res.status} (${kind})`)
     if (!res.ok) throw new Error(`transcrição falhou: HTTP ${res.status} (${kind})`)
     return (await res.text()).trim()
   }
   return {
     kind,
     async transcribe(file: string, _durationSec: number, signal?: AbortSignal): Promise<string> {
+      if ((await stat(file)).size > MAX_TRANSCRIBE_BYTES) throw new PermanentAudioError('áudio grande demais para transcrever (mais de 25 MB)')
       const bytes = await readFile(file)
       if (!models) return post(bytes, file, PROVIDERS.openai.model, signal)
       return models.withModel('transcribe', null, (model) => post(bytes, file, model, signal), signal, (e) =>
@@ -173,6 +192,12 @@ export function registerTranscribeHandler({ queue, repo, getTranscriber, cost, g
         pause('key')
         repo.logEvent('ai_key_invalid', 'a chave de transcrição foi recusada (401); transcrições pausadas')
         throw new DeferJobError(e.message)
+      }
+      if (e instanceof PermanentAudioError) {
+        // v0.12.3: o arquivo nunca vai passar: indisponível, sem gastar as outras tentativas
+        repo.setTranscript(payload.id, null, 'unavailable')
+        repo.logEvent('transcribe_unavailable', e.message)
+        return
       }
       if (isNetworkError(e)) {
         // sem internet: não gasta tentativa e não tenta os próximos áudios em rajada

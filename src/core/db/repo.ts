@@ -137,6 +137,8 @@ export interface MessageRow {
   audioPath: string | null
   transcript: string | null
   transcriptStatus: TranscriptStatus | null
+  /** v0.12.3: o mentor dispensou a transcrição (status 'unavailable'; a conversa mostra "transcrição dispensada") */
+  transcriptDismissed?: boolean
   /** grupo: quem mandou (null nas minhas e em conversas individuais) */
   senderJid: string | null
   /** v0.10.1, grupo: o telefone (`@s.whatsapp.net`) de quem mandou, quando conhecido (mesmo que `senderJid` seja @lid) */
@@ -428,6 +430,7 @@ function toMessage(r: Row, team?: ReadonlySet<string>): MessageRow {
     audioPath: r.audio_path,
     transcript: r.transcript,
     transcriptStatus: r.transcript_status,
+    ...(r.transcript_dismissed === 1 ? { transcriptDismissed: true } : {}),
     senderJid: r.sender_jid ?? null,
     senderPn: r.sender_pn ?? null,
     senderName: r.sender_name ?? null,
@@ -1434,13 +1437,54 @@ export class Repo {
     this.db.prepare('UPDATE messages SET audio_path = ? WHERE id = ?').run(path, id)
   }
 
-  /** v0.9.0: "Transcrever" de novo um áudio que falhou: volta a esperar a transcrição. */
+  /** v0.9.0: "Transcrever" de novo um áudio que falhou (v0.12.3: ou que foi dispensado): volta a esperar a transcrição. */
   clearTranscriptStatus(id: string): void {
-    this.db.prepare("UPDATE messages SET transcript_status = NULL WHERE id = ? AND transcript_status = 'failed'").run(id)
+    this.db
+      .prepare(
+        "UPDATE messages SET transcript_status = NULL, transcript_dismissed = NULL WHERE id = ? AND (transcript_status = 'failed' OR transcript_dismissed = 1)"
+      )
+      .run(id)
   }
 
   setTranscript(id: string, text: string | null, status: TranscriptStatus): void {
-    this.db.prepare('UPDATE messages SET transcript = ?, transcript_status = ? WHERE id = ?').run(text, status, id)
+    this.db.prepare('UPDATE messages SET transcript = ?, transcript_status = ?, transcript_dismissed = NULL WHERE id = ?').run(text, status, id)
+  }
+
+  /**
+   * v0.12.3: "Dispensar" na barra de cima. Os jobs de áudio (baixar ou transcrever) que falharam de vez são concluídos
+   * e as mensagens deles (sem transcrição pronta) ficam 'unavailable' + dispensadas; as mensagens 'failed' sem job
+   * também. Devolve os ids das mensagens dispensadas.
+   */
+  dismissFailedAudios(): string[] {
+    const ids = new Set<string>()
+    const jobs = this.db
+      .prepare("SELECT id, json_extract(payload_json, '$.id') AS mid FROM jobs WHERE status = 'failed' AND type IN ('download_audio', 'transcribe')")
+      .all() as Row[]
+    for (const j of jobs) if (typeof j.mid === 'string') ids.add(j.mid)
+    for (const r of this.db.prepare("SELECT id FROM messages WHERE transcript_status = 'failed'").all() as Row[]) ids.add(r.id as string)
+    const markJob = this.db.prepare("UPDATE jobs SET status = 'done' WHERE id = ? AND status = 'failed'")
+    const markMsg = this.db.prepare(
+      "UPDATE messages SET transcript_status = 'unavailable', transcript_dismissed = 1 WHERE id = ? AND kind = 'audio' AND transcript_status IS NOT 'done' AND transcript_status IS NOT 'unavailable'"
+    )
+    const out: string[] = []
+    this.db.exec('BEGIN')
+    try {
+      for (const j of jobs) markJob.run(j.id)
+      for (const id of ids) if (Number(markMsg.run(id).changes) > 0) out.push(id)
+      this.db.exec('COMMIT')
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+    return out
+  }
+
+  /** v0.12.3: quantos áudios estão com falha de vez (jobs de baixar ou transcrever falhos): o contador da barra. */
+  failedAudioCount(): number {
+    const r = this.db
+      .prepare("SELECT COUNT(DISTINCT json_extract(payload_json, '$.id')) AS c FROM jobs WHERE status = 'failed' AND type IN ('download_audio', 'transcribe')")
+      .get() as Row
+    return Number(r?.c ?? 0)
   }
 
   // --- busca geral (v0.3.1) ---

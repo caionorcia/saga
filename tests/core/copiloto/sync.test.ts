@@ -187,6 +187,23 @@ describe('Copiloto: fila de saída', () => {
     expect(outbox().pendingCount()).toBe(0)
   })
 
+  it('v0.12.3: áudio com falha dispensado volta ao Copiloto com o mesmo id e transcription_status unavailable', async () => {
+    await enable()
+    await drain()
+    const m = ctx.add(ANA, { kind: 'audio', text: null })
+    const set = new Set(roster)
+    ctx.repo.setTranscript(m.id, null, 'failed')
+    sync.processDirty(set)
+    const id = messageEventId(ANA, m.id)
+    const pending = () => outbox().due(Number.MAX_SAFE_INTEGER, 100).filter((r) => r.eventId === id)
+    expect(JSON.parse(pending()[0].payloadJson).transcription_status).toBe('failed')
+    await drain()
+    expect(ctx.repo.dismissFailedAudios()).toEqual([m.id])
+    sync.processDirty(set)
+    expect(pending()).toHaveLength(1)
+    expect(JSON.parse(pending()[0].payloadJson)).toMatchObject({ transcription_status: 'unavailable', text: null, is_transcription: false })
+  })
+
   it('upsert direto: conteúdo novo do mesmo id volta a pendente com as tentativas zeradas', () => {
     expect(outbox().upsert('sz1:a:1', ANA, '{"a":1}', 'h1')).toBe(true)
     expect(outbox().upsert('sz1:a:1', ANA, '{"a":1}', 'h1')).toBe(false)

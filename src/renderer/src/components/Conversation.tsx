@@ -579,6 +579,11 @@ function AudioBody({ m }: { m: MessageView }) {
   const [retried, setRetried] = useState(false)
   /** v0.9.0: "Transcrever" clicado (até a conversa voltar com o áudio na fila) */
   const [asked, setAsked] = useState(false)
+  // v0.12.3: a conversa voltou com o áudio fora da fila (falhou de novo e foi dispensado): o botão vale de novo
+  useEffect(() => {
+    if (m.transcriptStatus !== 'unavailable') return
+    setAsked(false)
+  }, [m.transcriptStatus, m.transcriptDismissed])
   const audio = useRef<HTMLAudioElement | null>(null)
   useEffect(
     () => () => {
@@ -615,14 +620,18 @@ function AudioBody({ m }: { m: MessageView }) {
   }
 
   let body: React.ReactNode
-  if (m.onDemand && !asked) {
+  if ((m.onDemand || m.transcriptDismissed) && !asked) {
     body = (
       <p className="transcript muted on-demand">
-        🎤 áudio{' '}
+        🎤 áudio{m.transcriptDismissed ? ' (transcrição dispensada)' : ''}{' '}
         <button
           type="button"
           className="btn btn-small"
-          title="Áudio com mais de 30 dias: não foi baixado sozinho. Baixa e transcreve só este."
+          title={
+            m.transcriptDismissed
+              ? 'Você dispensou a transcrição deste áudio. Tenta baixar e transcrever de novo.'
+              : 'Áudio com mais de 30 dias: não foi baixado sozinho. Baixa e transcreve só este.'
+          }
           onClick={() => {
             setAsked(true)
             void window.saga
@@ -637,8 +646,8 @@ function AudioBody({ m }: { m: MessageView }) {
     )
   } else if (m.transcriptStatus === 'done') {
     body = m.transcript ? <p className="transcript">{m.transcript}</p> : <p className="transcript muted">Sem fala reconhecida.</p>
-  } else if (m.transcriptStatus === 'unavailable') {
-    body = <p className="transcript muted">Áudio indisponível</p>
+  } else if (m.transcriptStatus === 'unavailable' && !m.transcriptDismissed) {
+    body = <p className="transcript muted">🎤 áudio indisponível</p>
   } else if (m.transcriptStatus === 'failed') {
     body = (
       <p className="transcript muted">

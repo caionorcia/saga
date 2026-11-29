@@ -87,4 +87,31 @@ describe('Conversation: histórico completo (v0.9.0)', () => {
     expect(transcribeAudio).toHaveBeenCalledWith('M1')
     await waitFor(() => expect(screen.getByText('Transcrevendo…')).toBeTruthy())
   })
+
+  it('v0.12.3: transcrição dispensada: "🎤 áudio (transcrição dispensada)" com "Transcrever"', async () => {
+    const transcribeAudio = vi.fn(async () => true)
+    Object.assign(window.saga, {
+      transcribeAudio,
+      listMessagesPage: vi.fn(async () => ({
+        messages: [view(1, { kind: 'audio', text: null, durationSec: 12, transcriptStatus: 'unavailable', transcriptDismissed: true })],
+        hasMore: false
+      }))
+    })
+    render(<Conversation contact={contact} analysis={base} />)
+    const btn = await screen.findByRole('button', { name: 'Transcrever' })
+    expect(screen.getByText(/🎤 áudio \(transcrição dispensada\)/)).toBeTruthy()
+    expect(screen.queryByText('🎤 áudio indisponível')).toBeNull()
+    fireEvent.click(btn)
+    expect(transcribeAudio).toHaveBeenCalledWith('M1')
+    await waitFor(() => expect(screen.getByText('Transcrevendo…')).toBeTruthy())
+  })
+
+  it('v0.12.3: áudio indisponível (mídia expirada): "🎤 áudio indisponível", sem botão', async () => {
+    Object.assign(window.saga, {
+      listMessagesPage: vi.fn(async () => ({ messages: [view(1, { kind: 'audio', text: null, durationSec: 12, transcriptStatus: 'unavailable' })], hasMore: false }))
+    })
+    render(<Conversation contact={contact} analysis={base} />)
+    expect(await screen.findByText('🎤 áudio indisponível')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Transcrever' })).toBeNull()
+  })
 })

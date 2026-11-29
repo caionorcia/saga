@@ -94,6 +94,7 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
     resumeAll: () => service.resumeAll(),
     manualReconnect: () => service.manualReconnect(),
     retryFailedJobs: () => service.retryFailedJobs(),
+    dismissFailedAudios: () => service.dismissFailedAudios(),
     downloadUpdate: async () => {
       await opts.onDownloadUpdate?.()
     },

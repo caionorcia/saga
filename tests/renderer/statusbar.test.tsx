@@ -65,3 +65,30 @@ describe('StatusBar: estado', () => {
     expect(screen.getByText('Transcrição pausada — teto de gasto de hoje atingido')).toBeTruthy()
   })
 })
+
+describe('StatusBar: áudios com falha (v0.12.3)', () => {
+  const renderFailed = (o: Partial<AppState>) => render(<StatusBar state={{ ...DEFAULT_STATE, ...o }} settingsOpen={false} onOpenSettings={() => {}} />)
+
+  it('"Dispensar" ao lado de "Tentar de novo" chama dismissFailedAudios', async () => {
+    const dismissFailedAudios = vi.fn(async () => 2)
+    const retryFailedJobs = vi.fn(async () => 2)
+    Object.assign(window.saga, { dismissFailedAudios, retryFailedJobs })
+    renderFailed({ failedAudios: 2 })
+    expect(screen.getByText(/2 áudios com falha/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Dispensar' }))
+    await waitFor(() => expect(dismissFailedAudios).toHaveBeenCalledTimes(1))
+    expect(retryFailedJobs).not.toHaveBeenCalled()
+  })
+
+  it('nenhum áudio com falha: a barra some (mesmo com outro job falho)', () => {
+    renderFailed({ failedAudios: 0, queue: { ...DEFAULT_STATE.queue, failed: 1 } })
+    expect(screen.queryByText(/com falha/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Dispensar' })).toBeNull()
+  })
+
+  it('estado antigo sem failedAudios: vale queue.failed', () => {
+    const { failedAudios: _omit, ...old } = DEFAULT_STATE
+    render(<StatusBar state={{ ...old, queue: { ...DEFAULT_STATE.queue, failed: 1 } }} settingsOpen={false} onOpenSettings={() => {}} />)
+    expect(screen.getByText(/1 áudio com falha/)).toBeTruthy()
+  })
+})
