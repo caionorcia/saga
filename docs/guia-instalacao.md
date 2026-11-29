@@ -347,6 +347,15 @@ Ao desligar, a fila deste computador é apagada. O que já foi enviado continua 
   o histórico chega outra vez e as mensagens vão de novo ao Copiloto, sem duplicar. Uns 10 minutos depois, a linha
   **Remetentes dos grupos** em Configurações mostra a contagem nova.
 
+#### Agradecimentos e menções (versão 0.12.1)
+
+- Quando a última mensagem do mentorado é só um agradecimento, uma confirmação, uma despedida ou um emoji ("Valeu,
+  Ana! 🙏", "Combinado", "Fechou", "Tmj", "Boa noite", "👍"…), a conversa sai de **Para responder** na hora, sem IA, no
+  privado e nos grupos. Se antes disso ele perguntou ou pediu algo, a conversa continua na lista até a IA decidir.
+- Conversas que ficavam sem decisão (por exemplo, a chave da Groq colocada depois, ou mensagens de mais de 7 dias) são
+  revistas sozinhas ao abrir o SagaZap e a cada 5 minutos.
+- Num grupo, o Copiloto passa a saber quando a última mensagem do mentorado **menciona você com @**.
+
 #### Equipe da Saga nos grupos e grupos que não vão ao Copiloto (versão 0.12.0)
 
 - O Copiloto agora manda também a lista da **equipe da Saga**. Quando alguém da equipe escreve no grupo de um mentorado,

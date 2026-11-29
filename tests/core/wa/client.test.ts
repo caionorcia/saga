@@ -377,6 +377,38 @@ describe('WhatsAppClient', () => {
         })
       })
 
+      it('v0.12.1 (contrato v1.6): guarda as menções (@) do contato e se me mencionam (telefone, @lid, legenda); citação não conta', async () => {
+        await emit('messaging-history.set', {
+          chats: [],
+          contacts: [],
+          messages: [
+            wamsg({ id: 'm-pn', jid: GRP, participant: JID2, ts: NOW - DAY, text: '@Mentor', contextInfo: { mentionedJid: ['5547900000000:5@s.whatsapp.net'] } }),
+            wamsg({ id: 'm-lid', jid: GRP, participant: JID2, ts: NOW - DAY, text: '@Mentor', contextInfo: { mentionedJid: ['777000:2@lid'] } }),
+            wamsg({ id: 'm-audio', jid: GRP, participant: JID2, ts: NOW - DAY, audio: 3, contextInfo: { mentionedJid: ['777000@lid'] } }),
+            wamsg({ id: 'm-quote', jid: GRP, participant: JID2, ts: NOW - DAY, text: 'sim', contextInfo: { participant: '5547900000000@s.whatsapp.net', stanzaId: 'X' } }),
+            wamsg({ id: 'm-other', jid: GRP, participant: JID2, ts: NOW - DAY, text: '@Ana', contextInfo: { mentionedJid: [JID] } }),
+            wamsg({ id: 'm-plain', jid: GRP, participant: JID2, ts: NOW - DAY, text: 'oi' })
+          ]
+        })
+        const owner = (id: string) => repo.getMessage(id)!.mentionsOwner
+        expect([owner('m-pn'), owner('m-lid'), owner('m-audio'), owner('m-quote'), owner('m-other'), owner('m-plain')]).toEqual([true, true, true, false, false, false])
+      })
+
+      it('v0.12.1: meu @lid desconhecido: um @lid mencionado decide pelo telefone dele; sem telefone, fica "não se sabe"', async () => {
+        ;(client as any).auth.state.creds.me = { id: OWN, name: 'Mentor' }
+        await emit('lid-mapping.update', { lid: '777000@lid', pn: '5547900000000@s.whatsapp.net' })
+        await emit('messaging-history.set', {
+          chats: [],
+          contacts: [],
+          messages: [
+            wamsg({ id: 'u-mine', jid: GRP, participant: JID2, ts: NOW - DAY, text: '@x', contextInfo: { mentionedJid: ['777000:4@lid'] } }),
+            wamsg({ id: 'u-unknown', jid: GRP, participant: JID2, ts: NOW - DAY, text: '@y', contextInfo: { mentionedJid: ['31313131@lid'] } })
+          ]
+        })
+        expect(repo.getMessage('u-mine')!.mentionsOwner).toBe(true)
+        expect(repo.getMessage('u-unknown')!.mentionsOwner).toBeNull()
+      })
+
       it('áudio de grupo: prioridade 0, mesmo aguardando; 10 se me menciona ou cita minha mensagem (e é recente)', async () => {
         await emit('messaging-history.set', {
           chats: [],

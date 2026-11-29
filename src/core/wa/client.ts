@@ -1213,6 +1213,24 @@ export class WhatsAppClient extends EventEmitter {
         // v0.11.2: `sender_jid` fica como chegou (o @lid); o telefone, quando se sabe, vai em `sender_pn`
         n.senderPn = n.senderPn ?? toPhoneJid(await this.resolveJid(n.senderJid))
       }
+      // v0.12.1 (contrato v1.6): as menções (@) da mensagem de grupo do contato, com o telefone de cada @lid quando se
+      // sabe; um @lid mencionado sem o meu @lid conhecido decide pelo telefone dele (sem telefone: fica "não se sabe")
+      if (n.mentioned?.length) {
+        const all = new Set(n.mentioned)
+        let unresolved = false
+        let mine = false
+        const ownPn = personJid(me?.id)
+        for (const t of n.mentioned) {
+          if (!isLidJid(t)) continue
+          const pn = await this.resolveJid(t)
+          if (pn !== t) {
+            all.add(pn)
+            if (ownPn && pn === ownPn) mine = true
+          } else unresolved = true
+        }
+        n.mentioned = [...all]
+        if (n.mentionsOwner === null) n.mentionsOwner = mine ? true : unresolved || !ownPn ? null : false
+      }
       // menções e citação das minhas mensagens de grupo: guarda o @lid e o telefone (casa com a conversa individual)
       if (n.targets?.length) {
         const all = new Set(n.targets)

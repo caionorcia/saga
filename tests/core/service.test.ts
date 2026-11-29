@@ -720,13 +720,48 @@ describe('SagaService', () => {
       await emit('messages.upsert', { type: 'notify', messages: [wamsg({ id: 'c1', ts: NOW - 60_000, text: 'Oi' })] })
       expect(classifyJobs()).toHaveLength(0)
       settings.save({ groqKey: GROQ_KEY })
-      await emit('messages.upsert', { type: 'notify', messages: [wamsg({ id: 'c0', ts: NOW - 10 * 24 * H, text: 'antiga' })] })
-      expect(classifyJobs()).toHaveLength(0)
       await emit('messages.upsert', { type: 'notify', messages: [wamsg({ id: 'c2', ts: NOW - 30_000, text: 'Oi de novo' })] })
       expect(classifyJobs()).toEqual([expect.objectContaining({ key: `classify:${JID}`, payload: { jid: JID, ts: NOW - 30_000 } })])
       repo.markJobDone(classifyJobs()[0].id)
+      // mensagem antiga (histórico) numa conversa já decidida: não volta à IA
+      repo.setUserReply(JID, 'c2', true)
+      await emit('messages.upsert', { type: 'notify', messages: [wamsg({ id: 'c0', ts: NOW - 10 * 24 * H, text: 'antiga' })] })
+      expect(classifyJobs()).toHaveLength(0)
       await service.setHidden(JID, true)
       await emit('messages.upsert', { type: 'notify', messages: [wamsg({ id: 'c3', ts: NOW - 20_000, text: 'escondido' })] })
+      expect(classifyJobs()).toHaveLength(0)
+    })
+
+    it('v0.12.1 (causa do needs_reply null): conversa sem decisão que nunca foi à IA (chave depois, 7–30 dias) volta pela varredura', async () => {
+      const B = '5511988887777@s.whatsapp.net'
+      const C = '5521977776666@s.whatsapp.net'
+      const insAt = (jid: string, id: string, ts: number, text: string, fromMe = false) =>
+        repo.upsertContact({ jid }) ?? repo.insertMessage({ id, jid, fromMe, ts, kind: 'text', text, mediaKeyJson: null, durationSec: null })
+      // chegaram sem chave da Groq (ou de uma versão anterior): ninguém decidiu, e nenhuma mensagem nova chega
+      ins('c1', NOW - 10 * 24 * H, false, 'Qual o prazo do módulo 2')
+      insAt(B, 'b1', NOW - 2 * H, 'Consegue revisar meu texto')
+      insAt(C, 'k0', NOW - 3 * H, 'Me manda o link?')
+      insAt(C, 'k1', NOW - 2 * H, 'Mandei', true)
+      insAt(C, 'k2', NOW - 1 * H, 'Valeu, Ana! 🙏')
+      expect(repo.getReplyCheck(JID)).toBeNull()
+      expect(repo.getReplyCheck(C)).toBeNull()
+      settings.save({ groqKey: GROQ_KEY })
+      await service.start()
+      // o agradecimento decide a regra na hora (sem IA); as outras duas vão para a fila da IA, inclusive a de 10 dias
+      expect(repo.getReplyCheck(C)).toMatchObject({ msgId: 'k2', appNeeds: false, appSource: 'rule' })
+      expect(classifyJobs().map((j) => j.key).sort()).toEqual([`classify:${B}`, `classify:${JID}`].sort())
+      // uma vez por mensagem nesta sessão: a varredura seguinte não repete
+      for (const j of classifyJobs()) repo.markJobDone(j.id)
+      expect((service as any).sweepReplyBacklog()).toEqual({ rule: 0, queued: 0 })
+    })
+
+    it('v0.12.1: só "obrigado" do contato decide na hora, sem chave da Groq, e o reply_state vai logo ao Copiloto', async () => {
+      await service.start()
+      const kick = vi.spyOn((service as any).copiloto, 'kick')
+      vi.spyOn((service as any).copiloto, 'enabled').mockReturnValue(true)
+      await emit('messages.upsert', { type: 'notify', messages: [wamsg({ id: 'c1', ts: NOW - 60_000, text: 'Combinado, Ana! 👍' })] })
+      expect(repo.getReplyCheck(JID)).toMatchObject({ msgId: 'c1', appNeeds: false, appSource: 'rule' })
+      expect(kick).toHaveBeenCalled()
       expect(classifyJobs()).toHaveLength(0)
     })
 

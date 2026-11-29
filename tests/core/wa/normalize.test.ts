@@ -62,7 +62,9 @@ describe('normalize', () => {
       senderJid: JID,
       senderPn: JID,
       senderName: 'Ana',
-      mentionsMe: false
+      mentionsMe: false,
+      mentioned: [],
+      mentionsOwner: false
     })
   })
 

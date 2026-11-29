@@ -157,12 +157,40 @@ function mentionsMe(c: WAMessageContent, opts: NormalizeOptions): boolean {
   return (ci.mentionedJid ?? []).some((j) => typeof j === 'string' && mine.has(stripDevice(j)))
 }
 
+/** v0.12.1: quem a mensagem menciona com @ (só `mentionedJid`, sem a citação), normalizados e sem repetir. */
+function mentionedOf(c: WAMessageContent): string[] {
+  const ci = contextInfoOf(c)
+  if (!ci) return []
+  return [...new Set((ci.mentionedJid ?? []).map(personJid).filter((j): j is string => !!j))]
+}
+
+/**
+ * v0.12.1 (contrato v1.6): a mensagem me menciona com @? Compara com todas as minhas formas (telefone e @lid, sem
+ * dispositivo). Sem menção: false. Com menção que não casa: false só se eu conheço a minha forma do mesmo tipo (um @lid
+ * mencionado sem o meu @lid conhecido fica null: a ingestão tenta pelo telefone desse @lid).
+ */
+export function ownerMentioned(mentioned: readonly string[], own: { ownJid?: string | null; ownLid?: string | null }): boolean | null {
+  if (mentioned.length === 0) return false
+  const pn = personJid(own.ownJid)
+  const lid = personJid(own.ownLid)
+  const mine = new Set([pn, lid].filter((j): j is string => !!j))
+  if (mentioned.some((j) => mine.has(j))) return true
+  const unknown = mentioned.some((j) => (isLidJid(j) && !isLidJid(lid)) || (isPnJid(j) && !isPnJid(pn)))
+  return unknown ? null : false
+}
+
 /** Minha mensagem de grupo: quem ela menciona (@) e o autor da mensagem que ela cita (sem dispositivo, sem repetir). */
 function targetsOf(c: WAMessageContent): string[] {
   const ci = contextInfoOf(c)
   if (!ci) return []
   const raw = [...(ci.mentionedJid ?? []), ci.participant]
   return [...new Set(raw.map(personJid).filter((j): j is string => !!j))]
+}
+
+/** v0.12.1: as menções de uma mensagem de grupo do contato e se ela me menciona. */
+function mentionFields(c: WAMessageContent, opts: NormalizeOptions): Pick<NormalizedMessage, 'mentioned' | 'mentionsOwner'> {
+  const mentioned = mentionedOf(c)
+  return { mentioned, mentionsOwner: ownerMentioned(mentioned, opts) }
 }
 
 const nonEmpty = (s: string | null | undefined): string | null => (s && s.trim() ? s : null)
@@ -225,7 +253,7 @@ export function normalize(msg: WAMessage, opts: NormalizeOptions = {}): Normaliz
         ...(fromMe ? {} : { senderPn: groupSenderPn(key, top) }),
         senderName: fromMe ? null : nonEmpty(msg.pushName?.trim()),
         mentionsMe: !fromMe && mentionsMe(content, opts),
-        ...(fromMe ? { targets: targetsOf(content) } : {})
+        ...(fromMe ? { targets: targetsOf(content) } : mentionFields(content, opts))
       }
     : {}
 

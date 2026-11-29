@@ -70,6 +70,11 @@ export interface ReplyStateEvent {
   reason: string | null
   resolution: null | 'replied' | 'replied_in_group' | 'not_needed'
   updated_at: string
+  /**
+   * v0.12.1 (contrato v1.6), só em grupo: a última mensagem do mentorado menciona o mentor com @ (o telefone ou o @lid
+   * dele em `mentionedJid`). Ausente quando não se sabe (nunca false sem saber).
+   */
+  mentions_me?: boolean
 }
 
 export interface SummaryEvent {
@@ -103,6 +108,9 @@ export function messageType(m: MessageRow): MessageEvent['message_type'] {
 }
 
 const NOT_MEDIA = new Set(['[localização]', '[contato]'])
+
+/** v0.12.1: quantas mensagens do contato (as mais novas) o `mentions_me` olha para achar a última do mentorado */
+export const MENTIONS_LOOKBACK = 50
 
 export interface BuilderDeps {
   repo: Repo
@@ -348,6 +356,7 @@ export class EventBuilder {
       }
     }
     const updated = Math.max(c.lastTs, repo.replyUpdatedAt(jid) ?? 0)
+    const mentionsMe = chat.kind === 'group' ? this.menteeMentionsMe(jid) : null
     const id = replyStateEventId(jid)
     const event: ReplyStateEvent = {
       type: 'reply_state',
@@ -359,9 +368,30 @@ export class EventBuilder {
       decided_by: decidedBy,
       reason,
       resolution,
-      updated_at: iso(updated)
+      updated_at: iso(updated),
+      ...(mentionsMe === null ? {} : { mentions_me: mentionsMe })
     }
     return { id, jid, event }
+  }
+
+  /**
+   * v0.12.1 (contrato v1.6): a última mensagem do mentorado no grupo (quem mandou resolvido como mentorado pelo roster,
+   * fora da equipe; v1.5) menciona o mentor? null = não se sabe: menção não guardada (mensagem de antes da v0.12.1),
+   * remetente sem telefone conhecido antes de achar a do mentorado, ou nenhuma do mentorado nos últimos 30 dias.
+   * A mensagem da equipe e a de quem não é mentorado não contam.
+   */
+  menteeMentionsMe(jid: string): boolean | null {
+    for (const m of this.deps.repo.copiloto.recentInbound(jid, MENTIONS_LOOKBACK)) {
+      if (!this.inWindow(m.ts)) return null
+      const who = m.senderPn ?? m.senderJid
+      if (this.teamPhone(who)) continue
+      const phone = this.phoneOf(who)
+      // quem mandou sem telefone conhecido pode ser o mentorado: não dá para saber qual é a última dele
+      if (!phone) return null
+      if (!this.rosterPhone(who)) continue
+      return m.mentionsOwner
+    }
+    return null
   }
 
   /** O resumo mais recente da conversa (da última análise), ou null. */

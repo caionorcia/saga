@@ -1,7 +1,7 @@
 /**
  * "Para responder" (v0.2.2): nem toda conversa com a última mensagem do contato precisa de resposta.
- * - Regra barata, sem IA: as mensagens do contato depois da última do mentor são só agradecimento, "ok", emoji ou
- *   figurinha (até 4 palavras) → não precisa responder.
+ * - Regra barata, sem IA: a última mensagem do contato é só agradecimento, "ok", emoji ou figurinha (v0.12.1: até 6
+ *   palavras, com um nome junto, sem pergunta ou pedido antes dela na mesma espera) → não precisa responder.
  * - O job `classify` (IA gratuita, Groq) também responde `needsReply` + `reason` para a última mensagem do contato.
  * - O mentor corrige ("Não precisa responder" / "Precisa sim") e confirma (👍); cada avaliação vira exemplo para a IA.
  * A decisão vale só para a última mensagem do contato: uma mensagem nova dele recomeça tudo.
@@ -20,8 +20,10 @@ import { render } from './prompt'
 export const REPLY_REASON_MAX = 100
 /** a regra olha no máximo estas mensagens do contato (mais que isso não é "só um obrigado") */
 export const RULE_MAX_MESSAGES = 6
-/** palavras numa mensagem de agradecimento/ok */
-export const RULE_MAX_WORDS = 4
+/** v0.12.1: palavras numa mensagem de agradecimento/ok (com o nome: "Muito obrigado pela ajuda, Ana!") */
+export const RULE_MAX_WORDS = 6
+/** v0.12.1: mensagem curta: mais que isto não é "só um obrigado" */
+export const RULE_MAX_CHARS = 60
 /** o motivo mostrado quando a regra decidiu */
 export const RULE_REASON = 'Só agradecimento, "ok" ou emoji.'
 /** mensagens do contato guardadas como trecho da avaliação */
@@ -38,16 +40,29 @@ const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 const ACK_CORE = new Set(
   (
     'ok okay okey okk blz beleza valeu vlw obrigado obrigada obrigadao obrigadinho obrigadinha obg obgd brigado brigada grato grata ' +
-    'agradeco show top perfeito perfeita otimo otima combinado fechado certo certinho entendi entendido joia legal massa maravilha ' +
-    'tranquilo tranquila demais sucesso amem tchau ate abraco abracos abs bjs bj beijo beijos uhum aham ' +
-    'thanks thx'
+    'agradeco agradecido agradecida gratidao show top perfeito perfeita otimo otima combinado combinadissimo fechado fechou ' +
+    'certo certinho entendi entendido joia legal massa maravilha maravilhoso excelente sensacional ' +
+    'tranquilo tranquila demais sucesso amem tchau ate abraco abracos abs bjs bj beijo beijos uhum aham tmj tamojunto ' +
+    'noite firmeza thanks thx'
   ).split(' ')
 )
-/** Palavras que só acompanham ("muito obrigado pela ajuda", "valeu mentor", "até mais"). */
+/** Palavras que só acompanham ("muito obrigado pela ajuda", "valeu mentor", "até mais", "boa noite", "obrigado(a)"). */
 const ACK_FILLER = new Set(
-  'muito mt mto muitissimo mesmo entao pela pelo por tudo ajuda atencao dica dicas forca mais logo breve amanha mentor professor professora prof e de da do sim ta'.split(
-    ' '
-  )
+  (
+    'muito mt mto muitissimo mesmo entao pela pelo por tudo ajuda atencao dica dicas forca mais logo breve amanha mentor ' +
+    'professor professora prof e de da do sim ta boa bom bola junto nos a o voce vc todos todas pessoal'
+  ).split(' ')
+)
+/**
+ * v0.12.1: palavras de pedido ou pergunta: nunca são "o nome" depois do agradecimento, e numa mensagem anterior sem
+ * resposta seguram a regra (a IA decide).
+ */
+const REQUEST_WORDS = new Set(
+  (
+    'preciso precisa precisamos precisava pode podes poderia podemos posso consegue consigo conseguiria quando como onde ' +
+    'qual quais quanto quanta quantos quantas porque pq quem mas porem entretanto duvida duvidas problema erro ' +
+    'urgente ajudar ajuda-me me nao falta faltou sabe saber tem tenho'
+  ).split(' ')
 )
 /** Risadas: kkk, haha, rsrs. */
 const LAUGH = /^(k{2,}|(ha){2,}h?|(he){2,}|(rs)+)$/
@@ -57,34 +72,72 @@ const EMOJI = /\p{Extended_Pictographic}/u
 /** sobra de um texto só de emoji: modificadores, seletor de variação, junção, espaços e pontuação leve */
 const EMOJI_LEFTOVER = /^[\s\p{Emoji_Modifier}\u{FE0F}\u{200D}\u{20E3}.,!~*]*$/u
 
-/** A mensagem é só agradecimento, "ok", despedida curta, risada, emoji ou figurinha? (Na dúvida, não.) */
+/** As palavras de um texto como a regra as lê: sem emoji, sem pontuação, com a forma original (para ver maiúsculas). */
+function wordsOf(t: string): Array<{ raw: string; w: string }> {
+  return t
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((raw) => ({ raw, w: fold(raw) }))
+}
+
+/**
+ * A mensagem é só agradecimento, "ok", confirmação, despedida curta, risada, emoji ou figurinha? (Na dúvida, não.)
+ * v0.12.1 (contrato v1.6): sem acento e sem maiúsculas; curta (até 6 palavras e 60 caracteres); nunca com "?" ou
+ * palavra de pedido; aceita um nome junto do agradecimento ("Valeu, Ana! 🙏": uma só palavra com maiúscula, que não é
+ * pedido).
+ */
 export function isAckOnly(m: MessageRow): boolean {
   if (mentorSide(m)) return false
   if (m.kind === 'other') return m.text === '[figurinha]'
   if (m.kind !== 'text' || !m.text) return false
   const t = m.text.trim()
-  if (!t || t.includes('?')) return false
+  if (!t || t.includes('?') || t.length > RULE_MAX_CHARS) return false
   if (EMOJI.test(t) && t.replace(/\p{Extended_Pictographic}/gu, '').match(EMOJI_LEFTOVER)) return !ATTENTION_EMOJI.test(t)
   if (ATTENTION_EMOJI.test(t)) return false
-  const words = fold(t.replace(/\p{Extended_Pictographic}/gu, ' '))
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
-    .filter(Boolean)
+  const words = wordsOf(t)
   if (words.length === 0 || words.length > RULE_MAX_WORDS) return false
   let core = false
-  for (const w of words) {
+  let name = false
+  for (const { raw, w } of words) {
     if (ACK_CORE.has(w) || LAUGH.test(w)) core = true
-    else if (!ACK_FILLER.has(w)) return false
+    else if (ACK_FILLER.has(w)) continue
+    else if (!name && isNameLike(raw, w)) name = true
+    else return false
   }
   return core
 }
 
-/** As mensagens do contato que esperam resposta são todas de agradecimento/ok/emoji? */
+/** Um nome junto do agradecimento: só letras, começa com maiúscula, não é pedido. */
+function isNameLike(raw: string, w: string): boolean {
+  return /^\p{Lu}\p{L}+$/u.test(raw) && !REQUEST_WORDS.has(w)
+}
+
+/**
+ * v0.12.1: uma mensagem anterior (na mesma espera) que pergunta ou pede algo: com "?", palavra de pedido, ou áudio
+ * (sem transcrição não dá para saber; com, vale o texto dela).
+ */
+function asksSomething(m: MessageRow): boolean {
+  if (isAckOnly(m)) return false
+  const text = m.kind === 'audio' ? (m.transcriptStatus === 'done' ? m.transcript : null) : m.text
+  if (m.kind === 'audio' && !text) return true
+  if (!text) return false
+  if (text.includes('?')) return true
+  return wordsOf(text).some(({ w }) => REQUEST_WORDS.has(w))
+}
+
+/**
+ * A última mensagem do contato fecha o assunto? v0.12.1 (contrato v1.6): vale a última (só agradecimento, ok,
+ * confirmação, despedida ou emoji), para conversa individual e grupo, desde que nenhuma mensagem anterior da mesma espera
+ * (depois da última resposta do mentor ou da equipe) peça ou pergunte algo — aí a IA decide ("Pode revisar?" +
+ * "obrigado" continua precisando de resposta).
+ */
 export function ruleSaysNoReply(repo: Repo, jid: string): { lastId: string } | null {
   const last = repo.lastMessage(jid)
-  if (!last || mentorSide(last)) return null
+  if (!last || mentorSide(last) || !isAckOnly(last)) return null
   const run = repo.latestContactRun(jid, RULE_MAX_MESSAGES)
-  if (run.more || run.messages.length === 0 || !run.messages.every(isAckOnly)) return null
+  if (run.more || run.messages.length === 0 || run.messages.some(asksSomething)) return null
   return { lastId: last.id }
 }
 

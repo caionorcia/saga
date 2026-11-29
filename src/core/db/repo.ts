@@ -150,6 +150,11 @@ export interface MessageRow {
   senderLabel: string | null
   /** grupo: a mensagem menciona o mentor ou cita uma mensagem dele */
   mentionsMe: boolean
+  /**
+   * v0.12.1 (contrato v1.6), grupo, só nas do contato: a mensagem menciona o mentor com @ (a citação não conta). null =
+   * não se sabe (guardada antes da v0.12.1, ou as formas do mentor desconhecidas).
+   */
+  mentionsOwner?: boolean | null
   /** v0.4.0, só nas do contato: a chave original no WhatsApp (JSON `{ remoteJid, id, participant? }`) */
   waKeyJson?: string | null
   /**
@@ -328,7 +333,7 @@ function decisionOf(r: Row, group: GroupAnswer | null): ReplyDecision | null {
  * roster). Conta do lado do mentor no "Para responder".
  */
 const TEAM_MSG_SQL = (alias: string) =>
-  `(${alias}.from_me = 0 AND ${alias}.jid LIKE '%@g.us' AND (${alias}.sender_jid IN (SELECT jid FROM team_jids) OR ${alias}.sender_pn IN (SELECT jid FROM team_jids)))`
+  `(${alias}.from_me = 0 AND ${alias}.jid LIKE '%@g.us' AND (IFNULL(${alias}.sender_jid, '') IN (SELECT jid FROM team_jids) OR IFNULL(${alias}.sender_pn, '') IN (SELECT jid FROM team_jids)))`
 
 /**
  * SQL: o horário da última mensagem do lado do mentor na conversa `cjid` (dele ou, num grupo, da equipe), ou -1. A da
@@ -430,9 +435,21 @@ function toMessage(r: Row, team?: ReadonlySet<string>): MessageRow {
       ? (r.s_custom ?? (r.s_rank >= NAME_RANK.profile ? r.s_push : null) ?? r.sender_name ?? r.s_push ?? formatPhone(r.sender_pn ?? r.sender_jid))
       : null,
     mentionsMe: r.mentions_me === 1,
+    mentionsOwner: r.mentions_owner === 1 ? true : r.mentions_owner === 0 ? false : null,
     waKeyJson: r.wa_key_json ?? null,
     ...(fromTeam ? { fromTeam: true } : {})
   }
+}
+
+/** v0.12.1: as menções (@) da mensagem de grupo do contato, JSON; null nas minhas, nas individuais e sem a informação. */
+function mentionedJson(m: NormalizedMessage): string | null {
+  return !m.fromMe && m.isGroup && Array.isArray(m.mentioned) ? JSON.stringify(m.mentioned) : null
+}
+
+/** v0.12.1: 1/0 se a mensagem de grupo do contato me menciona com @; null se não se sabe. */
+function mentionsOwnerBit(m: NormalizedMessage): 1 | 0 | null {
+  if (m.fromMe || !m.isGroup || m.mentionsOwner === undefined || m.mentionsOwner === null) return null
+  return m.mentionsOwner ? 1 : 0
 }
 
 /** v0.10.1: o telefone de quem mandou a mensagem de grupo (o informado, ou o remetente quando ele já é telefone). */
@@ -1279,8 +1296,9 @@ export class Repo {
   insertMessage(m: NormalizedMessage): boolean {
     const res = this.db
       .prepare(
-        `INSERT OR IGNORE INTO messages(id, jid, from_me, ts, kind, text, media_key_json, duration_sec, sender_jid, sender_name, mentions_me, wa_key_json, sender_pn)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO messages(id, jid, from_me, ts, kind, text, media_key_json, duration_sec, sender_jid, sender_name, mentions_me, wa_key_json, sender_pn,
+                                         mentioned_json, mentions_owner)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         m.id,
@@ -1295,9 +1313,18 @@ export class Repo {
         m.senderName ?? null,
         m.mentionsMe ? 1 : 0,
         m.waKeyJson ?? null,
-        m.fromMe ? null : (senderPnOf(m) ?? null)
+        m.fromMe ? null : (senderPnOf(m) ?? null),
+        mentionedJson(m),
+        mentionsOwnerBit(m)
       )
     const inserted = Number(res.changes) > 0
+    // v0.12.1: guardada antes sem saber das menções (versão anterior ou minhas formas desconhecidas): agora se sabe
+    const owner = mentionsOwnerBit(m)
+    if (!inserted && owner !== null) {
+      this.db
+        .prepare('UPDATE messages SET mentions_owner = ?1, mentioned_json = ?2 WHERE id = ?3 AND jid = ?4 AND from_me = 0 AND mentions_owner IS NULL')
+        .run(owner, mentionedJson(m), m.id, m.jid)
+    }
     // v0.10.1: a mesma mensagem chegou de novo com o telefone de quem mandou (antes guardada só com o @lid)
     const pn = m.fromMe ? null : senderPnOf(m)
     if (!inserted && pn) this.db.prepare('UPDATE messages SET sender_pn = ? WHERE id = ? AND jid = ? AND sender_pn IS NULL').run(pn, m.id, m.jid)

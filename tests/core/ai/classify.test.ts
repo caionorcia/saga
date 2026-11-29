@@ -196,11 +196,28 @@ describe('classifyChat', () => {
     expect(diag[0]).toMatch(/reason=hidden/)
   })
 
-  it('mensagens antigas (fora da janela de dias) não vão para a IA', async () => {
+  it('v0.12.1: mensagem antiga (fora da janela dos alertas) vai à IA só para o "Para responder", uma vez e sem alerta', async () => {
+    reply = JSON.stringify({ alerts: [{ kind: 'urgente', detail: 'antigo', messageId: 1 }], needsReply: true, reason: 'Pergunta o prazo' })
     add({ id: 'a1', minutesAgo: CLASSIFY_MAX_AGE_MS / 60_000 + 60 })
     await classifyChat(deps, A)
-    expect(calls).toHaveLength(0)
+    expect(calls).toHaveLength(1)
+    expect(repo.listAlerts(A)).toEqual([])
+    expect(repo.getReplyCheck(A)).toMatchObject({ msgId: 'a1', appNeeds: true, appSource: 'ai' })
     expect(repo.getAlertCheck(A)!.lastMsgId).toBe('a1')
+    expect(diag[0]).toMatch(/result=ok_reply_only alerts=0 reply=yes/)
+    await classifyChat(deps, A)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('v0.12.1: mensagem antiga já decidida, ou com mais de 30 dias: não vai à IA', async () => {
+    add({ id: 'a1', minutesAgo: CLASSIFY_MAX_AGE_MS / 60_000 + 60 })
+    repo.setUserReply(A, 'a1', true)
+    await classifyChat(deps, A)
+    const B = '5511988887777@s.whatsapp.net'
+    repo.upsertContact({ jid: B, pushName: 'Bia' })
+    add({ id: 'b1', jid: B, minutesAgo: 31 * 24 * 60 })
+    await classifyChat(deps, B)
+    expect(calls).toHaveLength(0)
   })
 
   it('saída inválida: nenhum alerta, registrado, janela marcada (não repete)', async () => {
@@ -253,11 +270,13 @@ describe('classifyChat', () => {
     expect(diag[0]).not.toContain('secreto')
   })
 
-  it('teto diário de gasto atingido: espera até amanhã sem chamar a IA', async () => {
+  it('v0.12.1 (causa do needs_reply null): o teto diário de gasto (Claude/transcrição) não segura a IA gratuita', async () => {
     deps.getCapUsd = () => 0
+    reply = JSON.stringify({ alerts: [], needsReply: true, reason: 'Pergunta o prazo' })
     add({ id: 'a1', minutesAgo: 2 })
-    await expect(classifyChat(deps, A)).rejects.toBeInstanceOf(DeferJobError)
-    expect(calls).toHaveLength(0)
+    await expect(classifyChat(deps, A)).resolves.toBeUndefined()
+    expect(calls).toHaveLength(1)
+    expect(repo.getReplyCheck(A)).toMatchObject({ msgId: 'a1', appNeeds: true })
   })
 
   it('classifyWindow: no máximo 20 novas; id guardado sumiu → usa o horário', () => {

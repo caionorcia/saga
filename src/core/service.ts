@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import { systemClock, type Clock } from './clock'
 import type { AlertKind, AlertRow, ContactKind, ContactRow, MessageRow, Repo } from './db/repo'
-import { CLASSIFY_MAX_AGE_MS, RESOLVED_BY_REPLY, classifyChat } from './ai/classify'
+import { CLASSIFY_MAX_AGE_MS, RESOLVED_BY_REPLY, classifyChat, replyUndecided } from './ai/classify'
 import { WAIT_RED_MS } from '../shared/triage'
 import type { AlertQuality, RateReason, ReplyReason } from '../shared/feedback'
 import { alertQuality, feedbackCsv, rateAlert, reportMissedAlert } from './ai/alertFeedback'
@@ -634,8 +634,9 @@ export class SagaService extends EventEmitter {
           this.verifyUnknownSends(m.jid)
         }
         else {
-          // só "obrigado", "ok" ou emoji: sai de "Para responder" na hora, sem IA (e mesmo sem chave da Groq)
-          applyReplyRule(repo, m.jid)
+          // só "obrigado", "ok" ou emoji: sai de "Para responder" na hora, sem IA (e mesmo sem chave da Groq); v0.12.1:
+          // o reply_state vai ao Copiloto logo (decided_by 'rule')
+          if (applyReplyRule(repo, m.jid) && this.copiloto.enabled()) this.copiloto.kick()
           this.maybeClassify(m.jid, m.ts)
         }
       } catch (e) {
@@ -683,6 +684,9 @@ export class SagaService extends EventEmitter {
     this.recoverSends()
     this.queue.recoverAfterCrash()
     this.requeueUnhidden()
+    // v0.12.1: o "Para responder" que ficou sem decisão (regra nova, chave da Groq colocada depois, mensagem com mais de
+    // 7 dias, resposta da IA sem "needsReply"): a regra decide na hora; o resto volta para a IA
+    this.sweepReplyBacklog()
     for (const l of Object.values(this.limiters)) l.startWarmup()
     // alertas em segundo plano: o primeiro só sai depois de um intervalo inteiro (nada de rajada ao abrir)
     this.limiters.classify.markFinished()
@@ -690,6 +694,7 @@ export class SagaService extends EventEmitter {
       this.waitingTimer = setInterval(() => {
         try {
           if (this.refreshWaitingAlerts()) this.markContacts()
+          this.sweepReplyBacklog()
         } catch {
           // banco fechado: tenta de novo na próxima volta
         }
@@ -974,18 +979,64 @@ export class SagaService extends EventEmitter {
 
   /**
    * Agenda a procura de alertas pela IA numa conversa que recebeu mensagem do contato: só com chave da Groq,
-   * fora dos escondidos, para mensagens dos últimos dias e ainda não olhadas.
+   * fora dos escondidos, para mensagens dos últimos dias e ainda não olhadas. v0.12.1: também a conversa cujo "Para
+   * responder" ainda não tem decisão (até 30 dias): a IA decide só isso. `true` se pôs na fila.
    */
-  private maybeClassify(jid: string, ts: number): void {
-    if (ts < this.clock.now() - CLASSIFY_MAX_AGE_MS) return
+  private maybeClassify(jid: string, ts: number): boolean {
+    const now = this.clock.now()
+    const pend = replyUndecided(this.repo, jid, now)
+    const undecided = pend !== null
+    if (pend) ts = Math.max(ts, pend.ts)
+    const recent = ts >= now - CLASSIFY_MAX_AGE_MS
+    if (!recent && !undecided) return false
     const check = this.repo.getAlertCheck(jid)
-    if (check && ts <= check.lastTs) return
-    if (this.repo.isHidden(jid)) return
-    if (!this.settings.getKey('groq')) return
+    if (check && ts <= check.lastTs && !undecided) return false
+    if (this.repo.isHidden(jid)) return false
+    if (!this.settings.getKey('groq')) return false
     // só agradecimento/ok/emoji desde a resposta do mentor: a regra já decidiu, não gasta uma chamada da IA
-    if (ruleSaysNoReply(this.repo, jid)) return
+    if (ruleSaysNoReply(this.repo, jid)) return false
     this.classifyWanted.set(jid, Math.max(ts, this.classifyWanted.get(jid) ?? -Infinity))
     this.queue.requeue('classify', `classify:${jid}`, { jid, ts }, CLASSIFY_PRIORITY)
+    return true
+  }
+
+  /** v0.12.1: a última mensagem do contato que a varredura já mandou para a IA nesta sessão (uma vez por mensagem). */
+  private replySwept = new Map<string, string>()
+
+  /**
+   * v0.12.1 (contrato v1.6): conversas esperando resposta (últimos 30 dias, fora dos escondidos) sem decisão sobre a
+   * última mensagem do contato. Causa do `needs_reply: null` em massa: o classify só era pedido na chegada de uma
+   * mensagem, com menos de 7 dias e com a chave da Groq já salva; e esperava o teto de gasto do Claude. O que caía fora
+   * disso (chave colocada depois, histórico com 7–30 dias, resposta da IA sem "needsReply", job que estourou) ficava sem
+   * decisão para sempre. Aqui a regra decide na hora; o resto vai à IA (uma vez por mensagem nesta sessão).
+   * Devolve quantas a regra decidiu e quantas foram para a fila.
+   */
+  sweepReplyBacklog(): { rule: number; queued: number } {
+    const now = this.clock.now()
+    let rule = 0
+    let queued = 0
+    for (const c of this.repo.listContacts({ includeHidden: false })) {
+      if (!c.awaitingReply || c.replyDecision !== null || c.lastTs === null) continue
+      const last = replyUndecided(this.repo, c.jid, now)
+      if (!last) continue
+      if (applyReplyRule(this.repo, c.jid)) {
+        rule++
+        continue
+      }
+      if (this.replySwept.get(c.jid) === last.id) continue
+      if (this.maybeClassify(c.jid, last.ts)) {
+        this.replySwept.set(c.jid, last.id)
+        queued++
+      }
+    }
+    if (rule + queued > 0) {
+      this.diag('reply_backlog', `regra=${rule} ia=${queued}`)
+      if (rule > 0) {
+        this.markContacts()
+        if (this.copiloto.enabled()) this.copiloto.kick()
+      }
+    }
+    return { rule, queued }
   }
 
   /**

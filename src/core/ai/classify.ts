@@ -14,6 +14,7 @@ import { InvalidOutputError, extractJson, render } from './prompt'
 import { InvalidKeyError, isNetworkError } from './transcriber'
 import { renderAlertExamples, selectAlertExamples } from './alertFeedback'
 import { REPLY_REASON_MAX, applyReplyRule, renderReplyExamples, ruleSaysNoReply, selectReplyExamples } from './needsReply'
+import { recentSince } from '../recent'
 
 /** no máximo estas mensagens novas do contato por chamada */
 export const CLASSIFY_MAX_NEW = 20
@@ -54,6 +55,35 @@ export function classifyWindow(repo: Repo, jid: string, now: number): ClassifyWi
   // v0.12.0: o texto da equipe da Saga (num grupo) não é do mentorado: não vira alerta
   const fresh = all.slice(start).filter((m) => !mentorSide(m) && m.ts >= now - CLASSIFY_MAX_AGE_MS)
   const newMessages = fresh.slice(-CLASSIFY_MAX_NEW)
+  const firstIdx = newMessages.length ? all.indexOf(newMessages[0]) : all.length
+  return {
+    newMessages,
+    prior: all.slice(Math.max(0, firstIdx - CLASSIFY_PRIOR), firstIdx),
+    last: all[all.length - 1] ?? null
+  }
+}
+
+/**
+ * v0.12.1: a última mensagem da conversa é do contato (nos últimos 30 dias, a janela do "Para responder" e do Copiloto)
+ * e ninguém decidiu ainda se ela precisa de resposta (nem a regra, nem a IA, nem o mentor). Devolve essa mensagem.
+ */
+export function replyUndecided(repo: Repo, jid: string, now: number): MessageRow | null {
+  const last = repo.lastMessage(jid)
+  if (!last || mentorSide(last) || last.ts < recentSince(now)) return null
+  const cur = repo.getReplyCheck(jid)
+  if (cur && cur.msgId === last.id && (cur.appNeeds !== null || cur.userNeeds !== null)) return null
+  return last
+}
+
+/**
+ * v0.12.1: a janela só do "Para responder": as mensagens do contato depois da última do mentor (ou da equipe), de
+ * qualquer data dentro dos 30 dias, com o contexto antes delas. Usada quando não há mensagem nova para os alertas (mais
+ * de 7 dias, já olhada, ou a IA não respondeu o "needsReply" da outra vez): a IA decide só o "precisa responder".
+ */
+export function replyWindow(repo: Repo, jid: string): ClassifyWindow {
+  const all = repo.listMessages(jid, 300)
+  const ids = new Set(repo.latestContactRun(jid, CLASSIFY_MAX_NEW).messages.map((m) => m.id))
+  const newMessages = all.filter((m) => ids.has(m.id) && !mentorSide(m))
   const firstIdx = newMessages.length ? all.indexOf(newMessages[0]) : all.length
   return {
     newMessages,
@@ -194,10 +224,19 @@ export async function classifyChat(deps: ClassifyDeps, jid: string, signal?: Abo
   if (!llm) return log('skip', 0, 'no_groq_key')
 
   const now = clock.now()
-  const win = classifyWindow(repo, jid, now)
+  let win = classifyWindow(repo, jid, now)
+  // v0.12.1: sem mensagem nova para os alertas, mas o "Para responder" da última mensagem ainda sem decisão: só ele
+  let replyOnly = false
   if (win.newMessages.length === 0) {
-    if (win.last) repo.setAlertCheck(jid, win.last.id, win.last.ts)
-    return log('skip', 0, 'nothing_new')
+    // uma vez por mensagem: se a IA já olhou até ela (e não respondeu o "needsReply"), não repete
+    const pend = replyUndecided(repo, jid, now)
+    const reply = pend && repo.getAlertCheck(jid)?.lastMsgId !== pend.id ? replyWindow(repo, jid) : null
+    if (!reply || reply.newMessages.length === 0) {
+      if (win.last) repo.setAlertCheck(jid, win.last.id, win.last.ts)
+      return log('skip', 0, 'nothing_new')
+    }
+    win = reply
+    replyOnly = true
   }
   // só agradecimento/ok/emoji desde a última resposta do mentor: não precisa responder e não há sinal — sem IA
   if (ruleSaysNoReply(repo, jid)) {
@@ -211,10 +250,8 @@ export async function classifyChat(deps: ClassifyDeps, jid: string, signal?: Abo
     log('deferred', 0, 'audio_pending')
     throw new DeferJobError('aguardando a transcrição de um áudio', AUDIO_RETRY_MS)
   }
-  if (deps.cost.overCap(deps.getCapUsd())) {
-    log('deferred', 0, 'budget')
-    throw new DeferJobError('teto diário de gasto atingido', deps.cost.msUntilTomorrow())
-  }
+  // v0.12.1: sem espera pelo teto diário de gasto: o classify só usa a IA gratuita (custa 0); o teto, gasto com o
+  // Claude ou com a transcrição paga, segurava a fila inteira até o dia seguinte e deixava o "Para responder" sem decisão
 
   const examples = renderAlertExamples(selectAlertExamples(repo, jid))
   const replyExamples = renderReplyExamples(selectReplyExamples(repo, jid))
@@ -259,6 +296,8 @@ export async function classifyChat(deps: ClassifyDeps, jid: string, signal?: Abo
     if (win.last) repo.setAlertCheck(jid, win.last.id, win.last.ts)
     return log('invalid_output')
   }
+  // v0.12.1: a janela só do "Para responder" (mensagens já olhadas ou antigas) nunca gera alerta
+  if (replyOnly) alerts = []
   // o mentor já respondeu depois dessas mensagens: só o desânimo continua valendo
   if (win.last && mentorSide(win.last)) alerts = alerts.filter((a) => !RESOLVED_BY_REPLY.includes(a.kind))
   // o mentor já disse 👎 para este tipo nesta mensagem: não volta
@@ -272,6 +311,6 @@ export async function classifyChat(deps: ClassifyDeps, jid: string, signal?: Abo
     changed = repo.setAppReply({ jid, msgId: win.last.id, needs: reply.needsReply, reason: reply.reason, source: 'ai', model }) || changed
   }
   if (win.last) repo.setAlertCheck(jid, win.last.id, win.last.ts)
-  log('ok', alerts.length, undefined, reply?.needsReply)
+  log(replyOnly ? 'ok_reply_only' : 'ok', alerts.length, undefined, reply?.needsReply)
   if (changed) deps.onChanged(jid)
 }

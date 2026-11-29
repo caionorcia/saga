@@ -20,6 +20,17 @@ export interface NormalizedMessage {
   /** grupo: a mensagem me menciona (@) ou cita uma mensagem minha */
   mentionsMe?: boolean
   /**
+   * v0.12.1 (contrato v1.6), grupo, só nas do contato: quem a mensagem menciona com @ (`contextInfo.mentionedJid` de
+   * qualquer tipo: texto, legenda de imagem/vídeo/documento…), normalizados (sem dispositivo; @lid como veio e, na
+   * ingestão, também o telefone quando conhecido). Só neste computador.
+   */
+  mentioned?: string[]
+  /**
+   * v0.12.1 (contrato v1.6), grupo, só nas do contato: a mensagem me menciona com @ (pelo meu telefone ou pelo meu
+   * @lid; a citação não conta). null = não dá para saber (minhas formas desconhecidas para a forma mencionada).
+   */
+  mentionsOwner?: boolean | null
+  /**
    * grupo, só nas minhas: quem a mensagem menciona (@) e o autor da mensagem citada (sem dispositivo), para saber se
    * respondi a alguém num grupo grande ("Respondido no grupo")
    */

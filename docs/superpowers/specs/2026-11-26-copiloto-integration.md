@@ -127,7 +127,8 @@ type Chat = { key: string; kind: 'individual' | 'group'; name: string | null; ph
   last_inbound_message_id: string | null, waiting_since: string | null,
   needs_reply: boolean | null /* null = ainda não classificado: fica na lista */,
   decided_by: 'rule' | 'ai' | 'mentor' | null, reason: string | null,
-  resolution: null | 'replied' | 'replied_in_group' | 'not_needed', updated_at: string }
+  resolution: null | 'replied' | 'replied_in_group' | 'not_needed', updated_at: string,
+  mentions_me?: boolean /* v1.6, só grupo; ausente = não se sabe */ }
 ```
 
 ### summary (uma por conversa, a mais recente)
@@ -633,3 +634,49 @@ duplicar.
 - Reenvio único (`copiloto.teamRepairV0120`), só com um roster que já trouxe `team_phones` e o WhatsApp de pé: o mesmo
   reenvio dos grupos (últimos 30 dias, ou a mais recente do grupo parado), mesmos ids, sem os grupos só da equipe e os
   excluídos.
+
+# Adendo v1.6 — mentions_me e agradecimento (2026-11-29)
+
+Definido pelo dono do Copiloto. O `reply_state` continua `version: 1`; um campo novo, opcional, e uma regra para o
+`needs_reply`.
+
+## `reply_state.mentions_me` (opcional)
+- `mentions_me: boolean`: `true` quando a **última mensagem do mentorado** menciona com @ o dono do WhatsApp (o telefone
+  ou o @lid dele está no `mentionedJid` da mensagem). Serve para o Copiloto saber que uma conversa de grupo com alguém da
+  equipe também é com o mentor.
+- Só conta a mensagem do mentorado (remetente resolvido como mentorado pelas regras da v1.5); a da equipe e a de quem não
+  é mentorado não contam.
+- Sem saber, o campo **não vai** (nunca `false` sem saber).
+
+## Agradecimento não precisa de resposta
+Conversa cuja última mensagem do mentorado é só agradecimento, confirmação, despedida ou emoji ("Valeu!", "Combinado",
+"Fechou", "🙏", "Obrigado(a)", "Show", "Top", "Beleza", "Ok", "Perfeito", "Tmj", "👍", "Até mais", "Boa noite"…, também
+com um nome ou emoji junto, como "Valeu, Ana! 🙏") vai com `needs_reply: false`, `decided_by: 'rule'`, na hora, sem IA,
+em conversa individual e em grupo. O resto continua com a IA.
+
+## Implementação no SagaZap (v0.12.1)
+- **Menções**: na ingestão, as menções (@) das mensagens de grupo do contato (`contextInfo.mentionedJid` de qualquer tipo:
+  texto, legenda de imagem, vídeo e documento, áudio) ficam guardadas só neste computador, normalizadas como em `wa/jid.ts`
+  (sem dispositivo, `@hosted.lid` → `@lid`; o @lid também com o telefone, quando conhecido). Comparadas com todas as formas
+  do dono (`creds.me.id` e `creds.me.lid`, sem dispositivo). A citação de uma mensagem do mentor **não** conta como menção.
+  Um @lid mencionado sem o @lid do dono conhecido decide pelo telefone desse @lid; sem telefone, fica "não se sabe".
+- `mentions_me` vai **só em grupo**, pela mensagem mais nova do mentorado (até 50 mensagens do contato, nos últimos 30
+  dias), pulando as da equipe e as de quem não é mentorado. Fica de fora quando: a mensagem é de antes da v0.12.1 (menção
+  não guardada), um remetente sem telefone conhecido aparece antes da do mentorado (não dá para saber se é ele), não há
+  mensagem do mentorado na janela, ou a conversa é individual. Nenhum telefone de quem não é mentorado sai por isso.
+  Mensagem que chega de novo com a menção conhecida atualiza a guardada, e o `reply_state` vai de novo (mesmo id).
+- **Regra do agradecimento** (determinística, sem acento e sem maiúsculas): mensagem curta (até 6 palavras e 60
+  caracteres), sem "?", sem palavra de pedido ("preciso", "pode", "quando", "como", "mas", "dúvida"…), feita de palavras de
+  agradecimento/confirmação/despedida, risada, emoji ou figurinha, com no máximo um nome (uma palavra com maiúscula) junto.
+  Vale a última mensagem do contato; se uma mensagem anterior da mesma espera (depois da última resposta do mentor ou da
+  equipe) pergunta ou pede algo, a IA decide ("Pode revisar?" + "obrigado" continua precisando de resposta). Roda na
+  chegada de cada mensagem (individual e grupo, com ou sem chave da Groq) e o `reply_state` sai logo, com o mesmo id.
+- **Por que tantos `needs_reply: null`** (causa corrigida): o classify (IA) só era pedido na chegada de uma mensagem, e só
+  se ela tivesse menos de 7 dias e a chave da Groq já estivesse salva; e ele esperava até o dia seguinte quando o teto de
+  gasto do dia (gasto com o Claude ou com a transcrição paga) era atingido, mesmo usando só a IA gratuita. Conversa que caía
+  fora disso (chave colocada depois, histórico de 7 a 30 dias, IA sem "needsReply" na resposta, job que estourou) ficava
+  sem decisão para sempre; e "Valeu, Ana!" (com nome) não passava na regra. Agora: uma varredura (ao ligar e a cada
+  5 min) aplica a regra a toda conversa sem decisão e manda o resto à IA (uma vez por mensagem por sessão); a IA decide só
+  o "precisa responder" das mensagens de 7 a 30 dias (sem alerta); o teto de gasto não segura mais a IA gratuita.
+- Junto: a mensagem de grupo de um @lid sem telefone conhecido deixava de contar como do contato quando a equipe estava
+  carregada (SQL da equipe com remetente nulo); corrigido.

@@ -362,11 +362,32 @@ export class CopilotoRepo {
     const r = this.db
       .prepare(
         `SELECT id, ts FROM messages WHERE jid = ?1 AND from_me = 0
-            AND NOT (jid LIKE '%@g.us' AND (sender_jid IN (SELECT jid FROM team_jids) OR sender_pn IN (SELECT jid FROM team_jids)))
+            AND NOT (jid LIKE '%@g.us' AND (IFNULL(sender_jid, '') IN (SELECT jid FROM team_jids) OR IFNULL(sender_pn, '') IN (SELECT jid FROM team_jids)))
           ORDER BY ts DESC, rowid DESC LIMIT 1`
       )
       .get(jid) as Row | undefined
     return r ? { id: r.id, ts: r.ts } : null
+  }
+
+  /**
+   * v0.12.1 (contrato v1.6): as mensagens mais novas do contato num grupo (não do mentor nem da equipe), da mais nova
+   * para a mais antiga, com quem mandou e se mencionam o mentor (null = não se sabe).
+   */
+  recentInbound(jid: string, limit: number): Array<{ id: string; ts: number; senderJid: string | null; senderPn: string | null; mentionsOwner: boolean | null }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, ts, sender_jid, sender_pn, mentions_owner FROM messages WHERE jid = ?1 AND from_me = 0
+            AND NOT (jid LIKE '%@g.us' AND (IFNULL(sender_jid, '') IN (SELECT jid FROM team_jids) OR IFNULL(sender_pn, '') IN (SELECT jid FROM team_jids)))
+          ORDER BY ts DESC, rowid DESC LIMIT ?2`
+      )
+      .all(jid, limit) as Row[]
+    return rows.map((r) => ({
+      id: r.id,
+      ts: r.ts,
+      senderJid: r.sender_jid ?? null,
+      senderPn: r.sender_pn ?? null,
+      mentionsOwner: r.mentions_owner === 1 ? true : r.mentions_owner === 0 ? false : null
+    }))
   }
 
   /** Quando a decisão do "Para responder" mudou por último (decisão guardada e avaliação do mentor). */
