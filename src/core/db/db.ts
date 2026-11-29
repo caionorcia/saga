@@ -66,8 +66,33 @@ const migrateV24 = idempotentAlters(schemaV24)
 const migrateV26 = idempotentAlters(schemaV26)
 const migrateV27 = idempotentAlters(schemaV27)
 
+/**
+ * v28 (v0.12.4): os gatilhos que gravavam com `INSERT OR IGNORE` (a fila do Copiloto, `copiloto_dirty`) passam a usar
+ * `INSERT ... ON CONFLICT DO NOTHING`. Quando o comando que dispara o gatilho é um UPSERT (`INSERT ... ON CONFLICT DO
+ * UPDATE`) ou um `INSERT OR REPLACE`, o SQLite aplica o tratamento de conflito do comando de fora e o `OR IGNORE` de
+ * dentro deixa de ignorar: "UNIQUE constraint failed: copiloto_dirty.ref" quando a referência já estava na fila. Lê cada
+ * gatilho de `sqlite_master` que ainda tem `OR IGNORE`, apaga e recria com o mesmo corpo na forma nova (os .sql antigos
+ * já estão na forma nova; isto conserta os bancos criados antes).
+ */
+export function rewriteIgnoreTriggers(db: DatabaseSync): void {
+  const rows = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%OR IGNORE%'").all() as Array<{
+    name: string
+    sql: string
+  }>
+  for (const { name, sql } of rows) {
+    const fixed = sql.replace(/\bINSERT\s+OR\s+IGNORE\s+INTO\b([^;]*);/gi, (_m, rest: string) => {
+      // INSERT ... SELECT sem WHERE: o SQLite pede um WHERE antes do ON CONFLICT
+      const body = /\bSELECT\b/i.test(rest) && !/\bWHERE\b/i.test(rest) ? `${rest.trimEnd()} WHERE true` : rest.trimEnd()
+      return `INSERT INTO${body} ON CONFLICT DO NOTHING;`
+    })
+    if (/\bOR\s+IGNORE\b/i.test(fixed)) throw new Error(`gatilho ${name}: OR IGNORE não reescrito`)
+    db.exec(`DROP TRIGGER IF EXISTS "${name.replace(/"/g, '""')}"`)
+    db.exec(fixed)
+  }
+}
+
 /** Migrações em ordem; o índice + 1 é o `user_version` resultante. */
-const MIGRATIONS: Array<string | ((db: DatabaseSync) => void)> = [schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, migrateV19, schemaV20, schemaV21, schemaV22, migrateV23, migrateV24, schemaV25, migrateV26, migrateV27]
+const MIGRATIONS: Array<string | ((db: DatabaseSync) => void)> = [schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, migrateV19, schemaV20, schemaV21, schemaV22, migrateV23, migrateV24, schemaV25, migrateV26, migrateV27, rewriteIgnoreTriggers]
 
 export function openDb(file: string | ':memory:'): DatabaseSync {
   const db = new DatabaseSync(file)

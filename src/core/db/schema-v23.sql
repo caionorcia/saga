@@ -17,5 +17,5 @@ DROP TRIGGER IF EXISTS copiloto_msg_sender_au;
 CREATE TRIGGER copiloto_msg_sender_au AFTER UPDATE OF sender_pn ON messages
 WHEN new.sender_pn IS NOT old.sender_pn AND new.from_me = 0 AND new.jid LIKE '%@g.us'
  AND (SELECT value FROM settings_kv WHERE key = 'copiloto.enabled') = '1' BEGIN
-  INSERT OR IGNORE INTO copiloto_dirty(ref, jid) VALUES ('m:' || new.id, new.jid);
+  INSERT INTO copiloto_dirty(ref, jid) VALUES ('m:' || new.id, new.jid) ON CONFLICT DO NOTHING;
 END;

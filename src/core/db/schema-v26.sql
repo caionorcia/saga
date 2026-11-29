@@ -9,5 +9,5 @@ DROP TRIGGER IF EXISTS copiloto_msg_mentions_au;
 CREATE TRIGGER copiloto_msg_mentions_au AFTER UPDATE OF mentions_owner ON messages
 WHEN new.mentions_owner IS NOT old.mentions_owner AND new.from_me = 0 AND new.jid LIKE '%@g.us'
  AND (SELECT value FROM settings_kv WHERE key = 'copiloto.enabled') = '1' BEGIN
-  INSERT OR IGNORE INTO copiloto_dirty(ref, jid) VALUES ('r:' || new.jid, new.jid);
+  INSERT INTO copiloto_dirty(ref, jid) VALUES ('r:' || new.jid, new.jid) ON CONFLICT DO NOTHING;
 END;

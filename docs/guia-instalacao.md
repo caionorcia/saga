@@ -347,6 +347,10 @@ Ao desligar, a fila deste computador é apagada. O que já foi enviado continua 
   o histórico chega outra vez e as mensagens vão de novo ao Copiloto, sem duplicar. Uns 10 minutos depois, a linha
   **Remetentes dos grupos** em Configurações mostra a contagem nova.
 
+#### Correção (versão 0.12.4)
+
+- **Não precisa responder** e a análise das conversas às vezes falhavam com a integração do Copiloto ligada ("UNIQUE constraint failed"). Corrigido; se um erro do banco aparecer de novo, o aviso diz "Erro interno ao salvar (banco)" e o diagnóstico leva o detalhe.
+
 #### Áudios com falha (versão 0.12.3)
 
 - Áudio que o WhatsApp já apagou ou que não dá para transcrever fica como **🎤 áudio indisponível** e não conta mais como falha; na barra de cima, **Dispensar** tira os que sobraram do aviso (na conversa, cada um fica com **Transcrever** para tentar depois).

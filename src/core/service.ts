@@ -8,7 +8,7 @@ import { WAIT_RED_MS } from '../shared/triage'
 import type { AlertQuality, RateReason, ReplyReason } from '../shared/feedback'
 import { alertQuality, feedbackCsv, rateAlert, reportMissedAlert } from './ai/alertFeedback'
 import { applyReplyRule, confirmNoReply, ruleSaysNoReply, setNeedsReply, type FeedbackOutcome } from './ai/needsReply'
-import { codedMessage, feedbackErrorCode, type FeedbackResult } from '../shared/feedbackErrors'
+import { codedMessage, feedbackErrorCode, isDbError, type FeedbackResult } from '../shared/feedbackErrors'
 import { hasFreeSpace as defaultHasFreeSpace } from './disk'
 import { BudgetExceededError, CostTracker } from './ai/budget'
 import {
@@ -943,11 +943,13 @@ export class SagaService extends EventEmitter {
       if (r.changed || r.note) this.markContacts()
       return { note: r.note }
     } catch (e) {
-      const code = feedbackErrorCode(e) ?? 'unknown'
-      this.diag(`${kind}_failed`, `${detail} code=${code}`)
+      const code = feedbackErrorCode(e) ?? (isDbError(e) ? 'db' : 'unknown')
+      // erro do banco: a mensagem do SQLite (só nomes de tabela/coluna, nunca dados) vai junto para o diagnóstico
+      const dbMsg = code === 'db' && e instanceof Error ? ` err=${e.message.replace(/\s+/g, ' ').slice(0, 120)}` : ''
+      this.diag(`${kind}_failed`, `${detail} code=${code}${dbMsg}`)
       this.markContacts()
-      if (code !== 'unknown') throw e
-      throw new Error(codedMessage('unknown', e instanceof Error ? e.message : String(e)))
+      if (code !== 'unknown' && code !== 'db') throw e
+      throw new Error(codedMessage(code, e instanceof Error ? e.message : String(e)))
     }
   }
 

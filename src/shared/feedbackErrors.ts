@@ -14,6 +14,7 @@ export const FEEDBACK_ERROR_CODES = [
   'message_not_found',
   'invalid_args',
   'untrusted',
+  'db',
   'unknown'
 ] as const
 export type FeedbackErrorCode = (typeof FEEDBACK_ERROR_CODES)[number]
@@ -30,7 +31,15 @@ export const FEEDBACK_ERROR_TEXT: Record<Exclude<FeedbackErrorCode, 'unknown'>, 
     'Não foi possível salvar: a mensagem escolhida não está nesta conversa. Escolha outra ou "Nenhuma em especial".',
   invalid_args:
     'Não foi possível salvar: o SagaZap não reconheceu os dados desta avaliação. Feche e abra a conversa e tente de novo; se continuar, copie o diagnóstico em Configurações.',
-  untrusted: 'Não foi possível salvar: o pedido não veio da janela do SagaZap.'
+  untrusted: 'Não foi possível salvar: o pedido não veio da janela do SagaZap.',
+  db: 'Erro interno ao salvar (banco). Tente de novo; se repetir, mande o diagnóstico.'
+}
+
+/** v0.12.4: erro do banco local (node:sqlite: `code` 'ERR_SQLITE_ERROR', ou "SQLITE"/"constraint failed" na mensagem). */
+export function isDbError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const code = (err as { code?: unknown }).code
+  return code === 'ERR_SQLITE_ERROR' || /\bSQLITE_|constraint failed|database is locked|no such (?:table|column)/i.test(err.message)
 }
 
 /** Avaliação salva (ou não precisava salvar), com um aviso curto para a tela quando o resultado não é o esperado. */

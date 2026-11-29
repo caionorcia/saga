@@ -12,5 +12,5 @@ DROP TRIGGER IF EXISTS copiloto_group_name_au;
 CREATE TRIGGER copiloto_group_name_au AFTER UPDATE OF push_name, custom_name ON contacts
 WHEN new.is_group = 1 AND (new.push_name IS NOT old.push_name OR new.custom_name IS NOT old.custom_name)
  AND (SELECT value FROM settings_kv WHERE key = 'copiloto.enabled') = '1' BEGIN
-  INSERT OR IGNORE INTO copiloto_dirty(ref, jid) VALUES ('n:' || new.jid, new.jid);
+  INSERT INTO copiloto_dirty(ref, jid) VALUES ('n:' || new.jid, new.jid) ON CONFLICT DO NOTHING;
 END;

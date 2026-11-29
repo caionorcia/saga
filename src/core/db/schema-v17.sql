@@ -32,5 +32,5 @@ CREATE INDEX idx_sends_jid ON sends(jid, id);
 CREATE INDEX idx_sends_status ON sends(status);
 CREATE TRIGGER copiloto_send_au AFTER UPDATE OF status, wa_msg_id ON sends
 WHEN new.status = 'sent' AND (SELECT value FROM settings_kv WHERE key = 'copiloto.enabled') = '1' BEGIN
-  INSERT OR IGNORE INTO copiloto_dirty(ref, jid) VALUES ('x:' || new.id, new.jid);
+  INSERT INTO copiloto_dirty(ref, jid) VALUES ('x:' || new.id, new.jid) ON CONFLICT DO NOTHING;
 END;
