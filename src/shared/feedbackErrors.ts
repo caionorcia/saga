@@ -67,7 +67,7 @@ export function feedbackErrorCode(err: unknown): FeedbackErrorCode | null {
   return m && isCode(m[1]) ? m[1] : null
 }
 
-function messageOf(err: unknown): string {
+export function messageOf(err: unknown): string {
   if (err instanceof Error) return err.message
   return typeof err === 'string' ? err : ''
 }

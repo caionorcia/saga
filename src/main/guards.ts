@@ -223,9 +223,26 @@ export function isConvoAction(a: unknown): a is ConvoAction {
   return false
 }
 
-function isCopilotoPatch(p: unknown): boolean {
-  if (!isObj(p) || Object.keys(p).length === 0 || !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest')) return false
+/** v0.12.0: "Não enviar este grupo ao Copiloto" — só um grupo (@g.us) e o sim/não. */
+function isExcludeGroup(g: unknown): boolean {
   return (
+    isObj(g) &&
+    Object.keys(g).every((k) => k === 'jid' || k === 'excluded') &&
+    isStr(g.jid) &&
+    /^[0-9-]{5,40}@g\.us$/.test(g.jid) &&
+    isBool(g.excluded)
+  )
+}
+
+function isCopilotoPatch(p: unknown): boolean {
+  if (
+    !isObj(p) ||
+    Object.keys(p).length === 0 ||
+    !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest' || k === 'excludeGroup')
+  )
+    return false
+  return (
+    (p.excludeGroup === undefined || isExcludeGroup(p.excludeGroup)) &&
     (p.enabled === undefined || isBool(p.enabled)) &&
     (p.autoFollowups === undefined || isBool(p.autoFollowups)) &&
     (p.followupTest === undefined || isBool(p.followupTest)) &&

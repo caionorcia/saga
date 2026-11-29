@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { CopilotoExcludedGroup, CopilotoStatus } from '../../../shared/copiloto'
 import type { MembershipGroupOption } from '../../../shared/membership'
 import { Info } from './SettingsParts'
+import { messageOf, stripIpcPrefix } from '../../../shared/feedbackErrors'
 
 /** sem acento e minúsculas, para procurar pelo nome */
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
@@ -44,8 +45,10 @@ export function ExcludedGroups({ excluded, enabled, onStatus }: { excluded: Copi
         setPick('')
         setMsg({ text: exclude ? 'Grupo tirado do Copiloto ✓' : 'O grupo volta a ser enviado ✓', bad: false })
       } else setMsg({ text: r.message, bad: true })
-    } catch {
-      setMsg({ text: 'Não foi possível salvar. Tente de novo.', bad: true })
+    } catch (err) {
+      // o motivo de verdade (sem o prefixo do Electron), nunca só "não foi possível"
+      const detail = stripIpcPrefix(messageOf(err)).slice(0, 160)
+      setMsg({ text: detail ? `Não foi possível salvar (motivo: ${detail}).` : 'Não foi possível salvar. Tente de novo.', bad: true })
     } finally {
       setBusy(false)
     }

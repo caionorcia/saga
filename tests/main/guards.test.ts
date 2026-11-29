@@ -76,6 +76,12 @@ describe('validateIpcArgs', () => {
     bad('copilotoSave', { autoFollowups: 'sim' })
     bad('copilotoSave', { autoFollowups: 1 })
     bad('copilotoSave', { autoFollowups: true, forced: true })
+    // v0.12.0: "Não enviar este grupo ao Copiloto" (antes o guard recusava sempre)
+    ok('copilotoSave', { excludeGroup: { jid: '120363000000000999@g.us', excluded: true } })
+    ok('copilotoSave', { excludeGroup: { jid: '120363000000000999@g.us', excluded: false } })
+    bad('copilotoSave', { excludeGroup: { jid: '5547999999999@s.whatsapp.net', excluded: true } })
+    bad('copilotoSave', { excludeGroup: { jid: '120363000000000999@g.us', excluded: 'sim' } })
+    bad('copilotoSave', { excludeGroup: { jid: '120363000000000999@g.us', excluded: true, extra: 1 } })
     bad('copilotoSave', {})
     // o envio pela interface nunca é automático: o campo não existe no "Enviar" da avulsa
     bad('sendAvulsa', { token: '11111111-1111-4111-8111-111111111111', jid: '5547999998888@s.whatsapp.net', text: 'oi', draftId: '7d1e2c3b-4a5f-4e6d-8c7b-9a0b1c2d3e4f', auto: true })
