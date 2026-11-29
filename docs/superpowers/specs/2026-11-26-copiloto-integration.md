@@ -299,6 +299,25 @@ consulta dentro do `executeSend`). Sem resposta válida (rede, 5xx) → nada sai
   últimos 30 dias (ou a mais recente) que não são do mentor, mesmos ids. Tela: "Remetentes dos grupos: X mensagens
   reenviadas; Y ainda sem telefone identificado" (só contagens).
 
+# Nota de implementação v0.11.2 (sem mudança no contrato): remetente das mensagens do histórico
+
+- Defeito (campo, depois de vincular de novo): todas as mensagens de grupo vindas do histórico iam com `sender.phone` e
+  `sender.name` vazios, enquanto a conferência dos grupos achava os mentorados. Causa: no histórico (WebMessageInfo cru do
+  Baileys 7 rc14) o remetente vem no `participant` do topo da mensagem, com a chave sem `participant` (às vezes
+  `@hosted.lid`). O SagaZap só lia `key.participant`: a mensagem ficava sem remetente (`sender_jid` NULL) e nenhum par
+  @lid → telefone tinha a que se ligar.
+- Agora: o remetente vem de `key.participantAlt`, `key.participant` ou o `participant` do topo; todo JID de pessoa passa
+  por uma forma só (sem dispositivo; `@hosted.lid` → `@lid`, `@hosted` → `@s.whatsapp.net`) e um caminho só até o
+  telefone (eventos, conferência dos grupos, follow-ups, pesquisa, "Respondido no grupo"). `sender_jid` fica como chegou;
+  o telefone, em `sender_pn`. Os pares são guardados de toda fonte (também contatos e participantes sem nome), com a
+  fonte. Mensagem já guardada sem remetente que chega de novo (histórico de um novo vínculo) ganha o remetente e vai de
+  novo, mesmo id.
+- `sender.name`: o nome de WhatsApp de quem mandou (pushName da mensagem; senão perfil/notify, nome verificado ou agenda
+  guardados para o telefone ou o @lid); senão null. Nunca número, telefone ou @lid. Vale para quem não é mentorado.
+- `sender.phone` sem mudança: só telefone do roster; nunca @lid; telefone de quem não é mentorado não sai.
+- Reenvio único de novo depois da atualização (e outra vez 10 min depois de vincular por QR). Registro, só contagens:
+  "origem do telefone: chave / pares / participantes / armazenamento / sem telefone / sem remetente".
+
 ---
 
 # Adendo v1.3 — Histórico completo só no SagaZap + pesquisa pelo Copiloto (2026-11-27)

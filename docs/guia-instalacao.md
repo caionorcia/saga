@@ -338,6 +338,15 @@ Ao desligar, a fila deste computador é apagada. O que já foi enviado continua 
   identificado**. O botão **Reenviar histórico dos grupos** faz isso de novo. Nada fica duplicado no Copiloto.
 - "Ainda sem telefone" são pessoas cujo número o WhatsApp ainda não mostrou; quando mostrar, a mensagem vai de novo.
 
+#### Quem mandou nos grupos, mensagens antigas (versão 0.11.2)
+
+- As mensagens dos grupos que vieram do histórico (as que o celular manda ao vincular) chegavam ao Copiloto sem o nome e
+  sem o número de quem escreveu. Agora o SagaZap lê quem mandou também nessas mensagens, e o Copiloto recebe o nome de
+  WhatsApp da pessoa (de qualquer participante) e o número só dos mentorados.
+- Para corrigir as mensagens que já estavam guardadas, **vincule o WhatsApp de novo pelo QR Code** depois de atualizar:
+  o histórico chega outra vez e as mensagens vão de novo ao Copiloto, sem duplicar. Uns 10 minutos depois, a linha
+  **Remetentes dos grupos** em Configurações mostra a contagem nova.
+
 #### Grupos da mentoria (versão 0.11.0)
 
 O Copiloto marca no perfil de cada mentorado se ele está nas comunidades e nos grupos da mentoria. Para isso:

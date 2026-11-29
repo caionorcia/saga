@@ -314,11 +314,12 @@ describe('WhatsAppClient', () => {
           ]
         })
         const msgs = repo.listMessages(GRP)
-        expect(msgs.map((m) => [m.id, m.fromMe, m.senderJid, m.senderName])).toEqual([
-          ['g1', false, JID2, 'Bruno'],
-          ['g2', false, '5511933334444@s.whatsapp.net', 'Carla'],
-          ['g3', false, '444@lid', null],
-          ['g4', true, null, null]
+        // v0.11.2: `senderJid` fica como chegou (o @lid sem dispositivo); o telefone conhecido vai em `senderPn`
+        expect(msgs.map((m) => [m.id, m.fromMe, m.senderJid, m.senderPn, m.senderName])).toEqual([
+          ['g1', false, '222@lid', JID2, 'Bruno'],
+          ['g2', false, '5511933334444@s.whatsapp.net', '5511933334444@s.whatsapp.net', 'Carla'],
+          ['g3', false, '444@lid', null, null],
+          ['g4', true, null, null, null]
         ])
         const g = repo.listContacts({ includeHidden: true }).find((c) => c.jid === GRP)!
         expect(g).toMatchObject({ isGroup: true, pushName: null, displayName: 'Grupo sem nome', awaitingReply: false })

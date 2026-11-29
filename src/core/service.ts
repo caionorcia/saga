@@ -604,7 +604,11 @@ export class SagaService extends EventEmitter {
     })
     // v0.8.3: aparelho vinculado de novo (QR) ou histórico pedido ao celular: o histórico antigo vai ao Copiloto, e os
     // follow-ups que ele gerar nas próximas 24 h ficam para a confirmação do mentor (nenhum envio automático por isso)
-    this.wa.on('paired', () => this.copiloto.holdAutoFollowups())
+    this.wa.on('paired', () => {
+      this.copiloto.holdAutoFollowups()
+      // v0.11.2: o histórico entregue de novo corrige o remetente das mensagens de grupo; a contagem é refeita depois dele
+      this.copiloto.senderRepairAfterPairing()
+    })
     this.wa.on('history', () => this.copiloto.holdAutoFollowups())
     this.wa.on('contacts', () => {
       this.pendingContacts = true

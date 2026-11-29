@@ -136,8 +136,10 @@ describe('v0.10.1: sender.phone das mensagens de grupo', () => {
     expect(senderRepairLine(st)).toBe('Remetentes dos grupos: 2 mensagens reenviadas; 1 ainda sem telefone identificado')
     // registro: só contagens
     const log = ctx.repo.recentEvents(50).filter((e) => e.kind === 'copiloto_senders')
-    expect(log).toHaveLength(1)
-    expect(log[0].detail).toBe('remetentes dos grupos: 2 mensagem(ns) reenviada(s); 1 ainda sem telefone identificado')
+    expect(log.map((e) => e.detail).sort()).toEqual([
+      'remetentes dos grupos, origem do telefone: chave=0 pares=1 participantes=0 armazenamento=0 sem telefone=1 sem remetente=0',
+      'remetentes dos grupos: 2 mensagem(ns) reenviada(s); 1 ainda sem telefone identificado'
+    ])
     // uma vez só
     calls = []
     await drain()

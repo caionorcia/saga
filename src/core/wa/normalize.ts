@@ -1,5 +1,6 @@
 import { BufferJSON, type WAMessage, type WAMessageContent } from '@whiskeysockets/baileys'
 import type { NormalizedMessage } from '../types'
+import { isLidJid, isPnJid, personJid } from './jid'
 
 const PN_SERVER = 's.whatsapp.net'
 const LID_SERVER = 'lid'
@@ -26,8 +27,8 @@ export function stripDevice(jid: string): string {
 
 /** JID de telefone normalizado, ou `null` se não for `@s.whatsapp.net`. */
 export function toPhoneJid(jid: string | null | undefined): string | null {
-  if (!jid || !jid.endsWith(`@${PN_SERVER}`)) return null
-  return stripDevice(jid)
+  const j = personJid(jid)
+  return isPnJid(j) ? j : null
 }
 
 export interface NormalizeOptions {
@@ -88,33 +89,48 @@ function unwrap(content: WAMessageContent | null | undefined): WAMessageContent 
   return c
 }
 
-/** Grupo: quem mandou. O telefone (`participantAlt` ou `participant`) quando há; senão o @lid sem dispositivo. */
-function groupSender(key: WAMessage['key']): string | null {
-  const k = key as WAMessage['key'] & { participantAlt?: string | null }
-  const pn = toPhoneJid(k.participantAlt) ?? toPhoneJid(k.participant)
-  if (pn) return pn
-  const p = k.participant ?? k.participantAlt
-  return p && isIndividualJid(p) ? stripDevice(p) : null
+type GroupKey = WAMessage['key'] & { participantAlt?: string | null; remoteJidAlt?: string | null }
+
+/**
+ * v0.11.2: as formas de quem mandou uma mensagem de grupo, normalizadas (sem dispositivo; `@hosted.lid` → `@lid`). Na
+ * mensagem ao vivo o Baileys põe o remetente em `key.participant` (e o alternativo em `key.participantAlt`); nas do
+ * histórico (WebMessageInfo cru) o WhatsApp costuma mandar o remetente só no `participant` do topo da mensagem, com a
+ * chave sem `participant`: antes ele era ignorado e a mensagem ficava sem remetente nenhum.
+ */
+function groupSenderForms(key: WAMessage['key'], top?: string | null): string[] {
+  const k = key as GroupKey
+  const out: string[] = []
+  for (const j of [k.participantAlt, k.participant, top]) {
+    const p = personJid(j)
+    if (p && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
+/** Grupo: quem mandou. O telefone quando há; senão o @lid (sem dispositivo). */
+function groupSender(key: WAMessage['key'], top?: string | null): string | null {
+  const forms = groupSenderForms(key, top)
+  return forms.find(isPnJid) ?? forms.find(isLidJid) ?? null
 }
 
 /**
- * v0.10.1: o par @lid ↔ telefone que a chave da mensagem traz. No Baileys 7 o endereço alternativo do remetente vem em
+ * v0.10.1: o par @lid ↔ telefone que a mensagem traz. No Baileys 7 o endereço alternativo do remetente vem em
  * `participantAlt` (grupos) ou `remoteJidAlt` (individuais), tirado do `participant_pn`/`sender_pn` (ou `*_lid`) da
- * mensagem. Nas minhas, o alternativo tende a ser o meu próprio número: não vale. Os dois sem dispositivo; null sem par.
+ * mensagem; v0.11.2: também o `participant` do topo (histórico). Nas minhas, o alternativo tende a ser o meu próprio
+ * número: não vale. Os dois normalizados; null sem par.
  */
-export function keyLidPair(key: WAMessage['key'] | null | undefined): { lid: string; pn: string } | null {
+export function keyLidPair(key: WAMessage['key'] | null | undefined, top?: string | null): { lid: string; pn: string } | null {
   if (!key || key.fromMe) return null
-  const k = key as WAMessage['key'] & { participantAlt?: string | null; remoteJidAlt?: string | null }
-  const pair = isGroupJid(k.remoteJid) ? [k.participant, k.participantAlt] : [k.remoteJid, k.remoteJidAlt]
-  const lid = pair.find((j): j is string => typeof j === 'string' && j.endsWith(`@${LID_SERVER}`))
-  const pn = pair.map((j) => toPhoneJid(j)).find((j): j is string => !!j)
-  return lid && pn ? { lid: stripDevice(lid), pn } : null
+  const k = key as GroupKey
+  const pair = isGroupJid(k.remoteJid) ? groupSenderForms(k, top) : [k.remoteJid, k.remoteJidAlt].map(personJid)
+  const lid = pair.find(isLidJid)
+  const pn = pair.find(isPnJid)
+  return lid && pn ? { lid, pn } : null
 }
 
-/** v0.10.1: o telefone de quem mandou, se a chave traz (`participantAlt` ou o próprio `participant`). */
-function groupSenderPn(key: WAMessage['key']): string | null {
-  const k = key as WAMessage['key'] & { participantAlt?: string | null }
-  return toPhoneJid(k.participantAlt) ?? toPhoneJid(k.participant)
+/** v0.10.1: o telefone de quem mandou, se a mensagem traz (`participantAlt`, `participant` ou o do topo). */
+function groupSenderPn(key: WAMessage['key'], top?: string | null): string | null {
+  return groupSenderForms(key, top).find(isPnJid) ?? null
 }
 
 interface ContextInfoLike {
@@ -146,7 +162,7 @@ function targetsOf(c: WAMessageContent): string[] {
   const ci = contextInfoOf(c)
   if (!ci) return []
   const raw = [...(ci.mentionedJid ?? []), ci.participant]
-  return [...new Set(raw.filter((j): j is string => typeof j === 'string' && isIndividualJid(j)).map(stripDevice))]
+  return [...new Set(raw.map(personJid).filter((j): j is string => !!j))]
 }
 
 const nonEmpty = (s: string | null | undefined): string | null => (s && s.trim() ? s : null)
@@ -200,11 +216,13 @@ export function normalize(msg: WAMessage, opts: NormalizeOptions = {}): Normaliz
   if (!b) return null
 
   const fromMe = key.fromMe === true
+  // v0.11.2: o remetente no topo da mensagem (histórico)
+  const top = (msg as { participant?: string | null }).participant ?? null
   const group = isGroupJid(jid)
     ? {
         isGroup: true,
-        senderJid: fromMe ? null : groupSender(key),
-        ...(fromMe ? {} : { senderPn: groupSenderPn(key) }),
+        senderJid: fromMe ? null : groupSender(key, top),
+        ...(fromMe ? {} : { senderPn: groupSenderPn(key, top) }),
         senderName: fromMe ? null : nonEmpty(msg.pushName?.trim()),
         mentionsMe: !fromMe && mentionsMe(content, opts),
         ...(fromMe ? { targets: targetsOf(content) } : {})
@@ -224,15 +242,17 @@ export function normalize(msg: WAMessage, opts: NormalizeOptions = {}): Normaliz
       : null,
     durationSec: b.durationSec,
     // v0.4.0: a chave original da mensagem do contato (citar nos grupos, marcar como lida ao responder)
-    ...(fromMe ? {} : { waKeyJson: waKeyOf(key) }),
+    ...(fromMe ? {} : { waKeyJson: waKeyOf(key, isGroupJid(jid) ? top : null) }),
     ...group
   }
 }
 
 /** Só o que identifica a mensagem no WhatsApp: a conversa como veio, o id e (grupos) quem mandou, sem conteúdo. */
-function waKeyOf(key: WAMessage['key']): string {
+function waKeyOf(key: WAMessage['key'], top: string | null): string {
   const k: { remoteJid: string | null | undefined; id: string | null | undefined; participant?: string } = { remoteJid: key.remoteJid, id: key.id }
-  if (key.participant) k.participant = key.participant
+  // v0.11.2: no histórico o remetente pode vir só no topo da mensagem (citar no grupo precisa dele)
+  const participant = key.participant || top
+  if (participant) k.participant = participant
   return JSON.stringify(k)
 }
 
@@ -249,9 +269,7 @@ export interface ParticipantLike {
  */
 export function participantJids(p: ParticipantLike | null | undefined, pnForLid: (lid: string) => string | null = () => null): string[] {
   if (!p) return []
-  const raw = [p.id, p.phoneNumber, p.lid]
-    .filter((j): j is string => typeof j === 'string' && (j.endsWith(`@${PN_SERVER}`) || j.endsWith('@lid')))
-    .map(stripDevice)
+  const raw = [p.id, p.phoneNumber, p.lid].map(personJid).filter((j): j is string => !!j)
   const out = new Set(raw)
   for (const j of raw) {
     if (!j.endsWith('@lid')) continue

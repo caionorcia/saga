@@ -27,13 +27,14 @@ import {
   type CopilotoStatus,
   type CopilotoTestResult
 } from '../../shared/copiloto'
-import { CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, type FollowupStatus } from '../../shared/copiloto'
+import { CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, emptySenderSources, senderSourcesLine, type FollowupStatus, type SenderSources } from '../../shared/copiloto'
+import { isLidJid, personJid } from '../wa/jid'
 import { SEND_ACTIVE } from '../../shared/send'
 import { findSentEcho } from '../send/logic'
 import type { FollowupRow } from '../db/followupRepo'
 import { EventBuilder, serialize } from './events'
 import { PENDING_REQUEST, parsePending, resolveTarget, shortReason, type FollowupUpdate, type ParsedPending, type PendingConvo, type PendingFollowup } from './followups'
-import { generateCode, inRoster, isRosterHash, messageEventId, phoneOfJid } from './identity'
+import { generateCode, inRoster, isRosterHash, messageEventId, resolvePhone } from './identity'
 import { mayHaveOlder, runView, localDayStart as localDay } from '../wa/groupHistory'
 import { COPILOTO_SEARCH_LIMITS, parseSearchPending, runCopilotoSearch } from './search'
 import { GroupMembership } from './membership'
@@ -90,8 +91,13 @@ export const COPILOTO_KEYS = {
   groupRepairPending: 'copiloto.groupRepairPending',
   /** o resultado do último reenvio (JSON `{at, groups, messages, empty}`: só contagens) */
   groupRepairResult: 'copiloto.groupRepairResult',
-  /** v0.10.1: o reenvio das mensagens de grupo com o telefone de quem mandou já rodou uma vez neste computador ('1') */
-  senderRepairDone: 'copiloto.senderRepairV0101',
+  /**
+   * o reenvio das mensagens de grupo com o telefone de quem mandou já rodou uma vez neste computador ('1'). v0.11.2: de
+   * novo (chave nova), com o remetente do histórico, o nome de WhatsApp e o caminho único do telefone
+   */
+  senderRepairDone: 'copiloto.senderRepairV0112',
+  /** v0.11.2: o reenvio pelos remetentes não roda antes disto (epoch ms; depois de vincular de novo, o histórico chegar) */
+  senderRepairAfter: 'copiloto.senderRepairAfter',
   /** o resultado do último reenvio pelos remetentes (JSON `{at, messages, unresolved}`: só contagens) */
   senderRepairResult: 'copiloto.senderRepairResult',
   /** v0.8.3: até quando (epoch ms) os follow-ups recebidos ficam para a confirmação, por causa de um histórico importado */
@@ -101,6 +107,9 @@ export const COPILOTO_KEYS = {
   /** v0.10.0: "Modo de teste dos follow-ups" ligado até (epoch ms) */
   followupTestUntil: 'copiloto.followupTestUntil'
 } as const
+
+/** v0.11.2: depois de vincular por QR, o reenvio pelos remetentes espera o histórico chegar. */
+const SENDER_REPAIR_AFTER_PAIRING_MS = 10 * 60_000
 
 /** v0.10.0: no modo de teste, a busca de follow-ups roda a cada minuto (a cadência anda de 2 em 2 min). */
 const TEST_POLL_MS = 60_000
@@ -250,6 +259,17 @@ export class CopilotoSync {
    * v0.8.3: um histórico foi importado (vínculo novo por QR ou busca no celular): os follow-ups recebidos até
    * `historyHoldMs` daqui ficam para a confirmação do mentor. Só estende, nunca encurta.
    */
+  /**
+   * v0.11.2: aparelho vinculado de novo (QR): o histórico chega de novo e preenche o remetente das mensagens de grupo
+   * guardadas sem ele. O reenvio pelos remetentes roda outra vez depois de o histórico chegar (10 min), para a linha de
+   * Configurações contar o estado novo (os eventos corrigidos já voltam à fila pelos gatilhos, com os mesmos ids).
+   */
+  senderRepairAfterPairing(): void {
+    if (!this.enabled()) return
+    this.repo.setSetting(K.senderRepairAfter, String(this.deps.clock.now() + SENDER_REPAIR_AFTER_PAIRING_MS))
+    this.repo.deleteSetting(K.senderRepairDone)
+  }
+
   holdAutoFollowups(): void {
     const until = this.deps.clock.now() + COPILOTO_LIMITS.historyHoldMs
     const cur = Number(this.repo.getSetting(K.autoHoldUntil) ?? 0) || 0
@@ -614,7 +634,12 @@ export class CopilotoSync {
     const repairDue = this.repo.getSetting(K.groupRepairPending) === '1' || (this.repo.getSetting(K.groupRepairDone) !== '1' && (this.deps.waReady?.() ?? true))
     if (repairDue) this.repairGroupsNow(set)
     // v0.10.1: o reenvio único das mensagens de grupo com o telefone de quem mandou (depois da atualização)
-    else if (this.repo.getSetting(K.senderRepairDone) !== '1' && (this.deps.waReady?.() ?? true)) this.repairSendersNow(set)
+    else if (
+      this.repo.getSetting(K.senderRepairDone) !== '1' &&
+      now >= (Number(this.repo.getSetting(K.senderRepairAfter) ?? 0) || 0) &&
+      (this.deps.waReady?.() ?? true)
+    )
+      this.repairSendersNow(set)
     // v0.8.1: grupo que passou a casar (participantes conhecidos depois, @lid que ganhou telefone): carga dele agora
     if (now >= this.regroupAt) {
       this.matchNewGroups(set)
@@ -757,7 +782,7 @@ export class CopilotoSync {
     const out: GroupRepairResult = { at: this.deps.clock.now(), groups: 0, messages: 0, empty: 0 }
     // v0.10.1: o telefone de quem mandou, pelo que já se sabe, antes de montar os eventos
     this.backfillSenders()
-    const senders: CopilotoSenderRepair = { at: out.at, messages: 0, unresolved: 0 }
+    const senders: CopilotoSenderRepair = { at: out.at, messages: 0, unresolved: 0, sources: emptySenderSources() }
     const put = (built: ReturnType<EventBuilder['message']>, jid: string): boolean => {
       if (!built || built.jid !== jid) return false
       const { json, hash } = serialize(built.event)
@@ -813,7 +838,7 @@ export class CopilotoSync {
     const repo = this.repo.copiloto
     const since = this.deps.clock.now() - COPILOTO_LIMITS.backfillDays * DAY
     this.backfillSenders()
-    const out: CopilotoSenderRepair = { at: this.deps.clock.now(), messages: 0, unresolved: 0 }
+    const out: CopilotoSenderRepair = { at: this.deps.clock.now(), messages: 0, unresolved: 0, sources: emptySenderSources() }
     for (const jid of repo.groupJids()) {
       if (!b.chat(jid)) continue
       for (const id of repo.backfillMessageIds(jid, since)) {
@@ -842,13 +867,33 @@ export class CopilotoSync {
 
   private countSender(b: EventBuilder, m: MessageRow, out: CopilotoSenderRepair): void {
     out.messages++
-    if (!b.phoneOf(senderOf(m))) out.unresolved++
+    const src = this.senderSource(b, m)
+    if (src === 'unresolved' || src === 'none') out.unresolved++
+    if (out.sources) out.sources[src]++
+  }
+
+  /** v0.11.2 (diagnóstico): de onde veio o telefone de quem mandou uma mensagem de grupo. */
+  private senderSource(b: EventBuilder, m: MessageRow): keyof SenderSources {
+    if (!m.senderJid && !m.senderPn) return 'none'
+    if (!b.phoneOf(senderOf(m))) return 'unresolved'
+    const lid = personJid(m.senderJid)
+    if (!lid || !isLidJid(lid)) return 'key'
+    let src: string | null = null
+    try {
+      src = this.repo.lidPnSource(lid)
+    } catch {
+      src = null
+    }
+    if (src === 'participants' || src === 'store' || src === 'key') return src
+    if (src || this.repo.pnForLid(lid)) return 'lid_pn'
+    return m.senderPn ? 'key' : 'lid_pn'
   }
 
   private saveSenderRepair(r: CopilotoSenderRepair): void {
     this.repo.setSetting(K.senderRepairResult, JSON.stringify(r))
-    // só contagens, nunca telefone ou nome
+    // só contagens, nunca telefone, @lid ou nome
     this.repo.logEvent('copiloto_senders', `remetentes dos grupos: ${r.messages} mensagem(ns) reenviada(s); ${r.unresolved} ainda sem telefone identificado`)
+    if (r.sources) this.repo.logEvent('copiloto_senders', senderSourcesLine(r.sources))
   }
 
   private diag(kind: string, detail: string): void {
@@ -1215,10 +1260,7 @@ export class CopilotoSync {
 
   /** O telefone normalizado de uma conversa individual (o JID, ou o telefone conhecido de um @lid). */
   private phoneOf(jid: string): string | null {
-    const direct = phoneOfJid(jid)
-    if (direct) return direct
-    if (jid.endsWith('@lid')) return phoneOfJid(this.deps.pnForLid?.(`${jid.slice(0, jid.lastIndexOf('@')).split(':')[0]}@lid`) ?? null)
-    return null
+    return resolvePhone(jid, this.deps.pnForLid)
   }
 
   /** `{action: "followups_pending"}`: guarda os novos (dedupe pelo id), já com a conversa local. */

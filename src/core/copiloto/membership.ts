@@ -16,7 +16,7 @@
  */
 import type { Clock } from '../clock'
 import type { Repo } from '../db/repo'
-import { sha256hex, phoneOfJid, phoneVariants, rosterHash } from './identity'
+import { sha256hex, phoneVariants, resolvePhone, rosterHash } from './identity'
 import { loadGroupKinds, sourceGroups } from '../wa/groupKinds'
 import { parseHHMM, type SendSchedule } from '../../shared/sendHours'
 import {
@@ -89,15 +89,8 @@ export function memberHashes(
   const seen = new Set<string>()
   let capped = false
   for (const jid of memberJids) {
-    let phone: string | null = null
-    if (jid.endsWith('@s.whatsapp.net')) phone = phoneOfJid(jid)
-    else if (jid.endsWith('@lid')) {
-      try {
-        phone = phoneOfJid(pnForLid(`${jid.slice(0, jid.lastIndexOf('@')).split(':')[0]}@lid`))
-      } catch {
-        phone = null
-      }
-    }
+    // v0.11.2: o mesmo caminho dos eventos (dispositivo, conta hospedada, par @lid → telefone)
+    const phone = resolvePhone(jid, pnForLid)
     // sem telefone conhecido: fica de fora
     if (!phone) continue
     for (const v of phoneVariants(phone)) {

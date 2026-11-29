@@ -117,6 +117,28 @@ export interface CopilotoSenderRepair {
   messages: number
   /** dessas, quantas continuam sem o telefone de quem mandou */
   unresolved: number
+  /**
+   * v0.11.2 (diagnóstico, só contagens): de onde veio o telefone de quem mandou. `key`: a própria mensagem; `lid_pn`: os
+   * pares do histórico, dos eventos e dos contatos; `participants`: a consulta dos grupos; `store`: o armazenamento local
+   * do WhatsApp; `unresolved`: @lid sem telefone conhecido; `none`: a mensagem sem remetente guardado.
+   */
+  sources?: SenderSources
+}
+
+export interface SenderSources {
+  key: number
+  lid_pn: number
+  participants: number
+  store: number
+  unresolved: number
+  none: number
+}
+
+export const emptySenderSources = (): SenderSources => ({ key: 0, lid_pn: 0, participants: 0, store: 0, unresolved: 0, none: 0 })
+
+/** A linha do registro de eventos (só contagens, nunca telefone, @lid ou nome). */
+export function senderSourcesLine(s: SenderSources): string {
+  return `remetentes dos grupos, origem do telefone: chave=${s.key} pares=${s.lid_pn} participantes=${s.participants} armazenamento=${s.store} sem telefone=${s.unresolved} sem remetente=${s.none}`
 }
 
 export function senderRepairLine(r: CopilotoSenderRepair): string {

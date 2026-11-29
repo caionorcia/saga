@@ -22,9 +22,10 @@ import schemaV20 from './schema-v20.sql?raw'
 import schemaV21 from './schema-v21.sql?raw'
 import schemaV22 from './schema-v22.sql?raw'
 import schemaV23 from './schema-v23.sql?raw'
+import schemaV24 from './schema-v24.sql?raw'
 
 /**
- * v19 (v0.8.0), v23 (v0.10.1): colunas novas com `ALTER TABLE ... ADD COLUMN`, que o SQLite não aceita duas vezes. Cada
+ * v19 (v0.8.0), v23 (v0.10.1), v24 (v0.11.2): colunas novas com `ALTER TABLE ... ADD COLUMN`, que o SQLite não aceita duas vezes. Cada
  * linha do arquivo só roda se a coluna ainda não existe (um banco que voltou o `user_version` migra de novo sem erro).
  */
 function idempotentAlters(sql: string): (db: DatabaseSync) => void {
@@ -58,9 +59,10 @@ function splitStatements(sql: string): string[] {
 
 const migrateV19 = idempotentAlters(schemaV19)
 const migrateV23 = idempotentAlters(schemaV23)
+const migrateV24 = idempotentAlters(schemaV24)
 
 /** Migrações em ordem; o índice + 1 é o `user_version` resultante. */
-const MIGRATIONS: Array<string | ((db: DatabaseSync) => void)> = [schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, migrateV19, schemaV20, schemaV21, schemaV22, migrateV23]
+const MIGRATIONS: Array<string | ((db: DatabaseSync) => void)> = [schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, migrateV19, schemaV20, schemaV21, schemaV22, migrateV23, migrateV24]
 
 export function openDb(file: string | ':memory:'): DatabaseSync {
   const db = new DatabaseSync(file)

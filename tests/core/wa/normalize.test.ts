@@ -92,6 +92,20 @@ describe('normalize', () => {
     expect(keyLidPair(null)).toBeNull()
   })
 
+  it('v0.11.2: histórico do rc14: o remetente só no `participant` do topo (e `@hosted.lid`) vira o remetente; a chave para citar leva ele', () => {
+    const top = (participant: string, key: Record<string, unknown> = {}) =>
+      normalize({ key: { remoteJid: '1203@g.us', fromMe: false, id: 'h', ...key }, participant, messageTimestamp: 1763900000, message: { conversation: 'oi' } } as unknown as WAMessage)!
+    expect(top('999@lid')).toMatchObject({ senderJid: '999@lid', senderPn: null, senderName: null })
+    expect(JSON.parse(top('999@lid').waKeyJson!)).toEqual({ remoteJid: '1203@g.us', id: 'h', participant: '999@lid' })
+    expect(top('999:7@hosted.lid').senderJid).toBe('999@lid')
+    expect(top('5511988887777:2@hosted').senderPn).toBe('5511988887777@s.whatsapp.net')
+    // a chave e o topo juntos: o par vale
+    expect(keyLidPair({ remoteJid: '1203@g.us', id: 'a', participant: '999:3@lid' }, '5511988887777@s.whatsapp.net')).toEqual({
+      lid: '999@lid',
+      pn: '5511988887777@s.whatsapp.net'
+    })
+  })
+
   it('grupo: mensagem minha não tem remetente nem nome; fromMe igual', () => {
     const n = normalize({ ...make({ conversation: 'eu' }, { remoteJid: '1203@g.us', fromMe: true, participant: '5547900000000@s.whatsapp.net' }), pushName: 'Mentor' } as WAMessage)!
     expect(n).toMatchObject({ jid: '1203@g.us', fromMe: true, isGroup: true, senderJid: null, senderName: null })

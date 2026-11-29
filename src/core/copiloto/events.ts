@@ -6,13 +6,14 @@
  * - @lid: vale o telefone que o app já conhece para ele (`pnForLid`); sem telefone, não casa.
  */
 import { senderOf, type ContactRow, type MessageRow, type Repo } from '../db/repo'
+import { isRealName, personJid, resolvePnJid } from '../wa/jid'
 import { REPLY_REASON_LABELS, type ReplyReasonCode } from '../../shared/feedback'
 import {
   alertEventId,
   chatKey,
   inRoster,
   messageEventId,
-  phoneOfJid,
+  resolvePhone,
   replyStateEventId,
   sha256hex,
   summaryEventId
@@ -124,11 +125,21 @@ export class EventBuilder {
 
   /** O telefone normalizado de um JID de pessoa (telefone ou @lid já mapeado), ou null. */
   phoneOf(jid: string | null | undefined): string | null {
-    if (!jid) return null
-    const direct = phoneOfJid(jid)
-    if (direct) return direct
-    if (jid.endsWith('@lid')) return phoneOfJid(this.deps.pnForLid?.(`${jid.slice(0, jid.lastIndexOf('@')).split(':')[0]}@lid`) ?? null)
-    return null
+    return resolvePhone(jid, this.deps.pnForLid)
+  }
+
+  /**
+   * v0.11.2: o nome que quem mandou usa no WhatsApp: o pushName da mensagem; senão o guardado para a pessoa (perfil/notify,
+   * nome verificado, agenda), pelo telefone ou pelo @lid; senão null. Nunca número como nome.
+   */
+  senderName(m: MessageRow): string | null {
+    if (isRealName(m.senderName)) return m.senderName.trim()
+    const pn = resolvePnJid(senderOf(m), this.deps.pnForLid)
+    try {
+      return this.deps.repo.personName([m.senderPn, pn, personJid(m.senderJid)])
+    } catch {
+      return null
+    }
   }
 
   private rosterPhone(jid: string | null | undefined): string | null {
@@ -191,10 +202,11 @@ export class EventBuilder {
     if (m.fromMe) sender = { phone: null, name: null, is_mentor: true }
     else if (chat.kind === 'individual') sender = { phone: chat.phones[0], name: chat.name, is_mentor: false }
     else {
-      // v0.10.1: o telefone de quem mandou (guardado na mensagem ou pelo par @lid → telefone); nunca o @lid
+      // v0.10.1: o telefone de quem mandou (guardado na mensagem ou pelo par @lid → telefone); nunca o @lid. Só de
+      // mentorado (o telefone de quem não está no roster não sai do computador)
       const phone = this.rosterPhone(senderOf(m))
-      // o rótulo pode cair no número de quem mandou: só para mentorado
-      sender = { phone, name: m.senderName ?? (phone ? m.senderLabel : null), is_mentor: false }
+      // v0.11.2: o nome de WhatsApp de quem mandou, de qualquer pessoa; nunca número, @lid ou telefone como nome
+      sender = { phone, name: this.senderName(m), is_mentor: false }
     }
     const isAudio = m.kind === 'audio'
     const transcribed = isAudio && m.transcriptStatus === 'done' && !!m.transcript

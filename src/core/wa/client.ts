@@ -15,7 +15,7 @@ import makeWASocket, {
   type WAMessage
 } from '@whiskeysockets/baileys'
 import type { Clock } from '../clock'
-import { NAME_RANK, type Repo } from '../db/repo'
+import { NAME_RANK, type LidPnSource, type Repo } from '../db/repo'
 import type { SendRow } from '../db/sendRepo'
 import { ONE_GB, hasFreeSpace } from '../disk'
 import { audioFileId } from '../media'
@@ -25,6 +25,7 @@ import { DeferJobError, type JobQueue } from '../queue/queue'
 import type { NormalizedMessage } from '../types'
 import { useAtomicAuthState, type AtomicAuthState } from './authState'
 import { isGroupJid, keyLidPair, normalize, participantJids, stripDevice, toMs, toPhoneJid, type ParticipantLike } from './normalize'
+import { isLidJid, isPnJid, personJid } from './jid'
 import { ReconnectPolicy, classifyDisconnect } from './reconnect'
 import { WaVersionResolver, formatWaVersion, type WaVersionFetcher } from './version'
 import {
@@ -626,11 +627,11 @@ export class WhatsAppClient extends EventEmitter {
       })
     on('connection.update', (u) => this.onConnectionUpdate(u))
     on('creds.update', () => auth.saveCreds())
-    on('lid-mapping.update', (m: LIDMapping) => this.addLidMappings([m]))
+    on('lid-mapping.update', (m: LIDMapping) => this.addLidMappings([m], 'event'))
     on(
       'messaging-history.set',
       async (h: { messages: WAMessage[]; contacts?: Contact[]; chats?: ChatLike[]; lidPnMappings?: LIDMapping[]; syncType?: number | null }) => {
-        this.addLidMappings(h.lidPnMappings ?? [])
+        this.addLidMappings(h.lidPnMappings ?? [], 'history')
         await this.learnContacts('history', h.contacts ?? [])
         await this.learnChats('history', h.chats ?? [])
         const onDemand = h.syncType === ON_DEMAND_SYNC
@@ -874,12 +875,12 @@ export class WhatsAppClient extends EventEmitter {
 
   // --- ingestão ---
 
-  private addLidMappings(maps: LIDMapping[]): void {
+  private addLidMappings(maps: LIDMapping[], source: LidPnSource): void {
     for (const m of maps) {
       const pn = toPhoneJid(m?.pn)
-      if (!m?.lid || !pn) continue
-      const lid = stripDevice(m.lid)
-      this.learnLid(lid, pn)
+      const lid = personJid(m?.lid)
+      if (!lid || !isLidJid(lid) || !pn) continue
+      this.learnLid(lid, pn, source)
       // nome que chegou para o @lid antes do telefone: vai para o contato do telefone
       const pending = this.knownNames.get(lid)
       if (pending) {
@@ -893,11 +894,12 @@ export class WhatsAppClient extends EventEmitter {
    * v0.8.1: um par @lid → telefone. Novo: o telefone entra como forma do participante nos grupos em que o @lid está
    * (guardado; o mapa é só da memória) e o Copiloto confere de novo os grupos (pode ter passado a ser de mentorado).
    */
-  private learnLid(lid: string, pn: string): void {
+  private learnLid(lid: string, pn: string, source: LidPnSource): void {
     if (this.lidToPn.get(lid) === pn) return
     this.lidToPn.set(lid, pn)
     try {
-      this.deps.repo.linkLidPhone(lid, pn)
+      // v0.11.2: guardado (com a fonte) e as mensagens desse @lid ganham o telefone (os gatilhos as devolvem ao Copiloto)
+      this.deps.repo.linkLidPhone(lid, pn, source)
     } catch {
       // só melhora a participação conhecida; nunca quebra a ingestão
     }
@@ -922,6 +924,12 @@ export class WhatsAppClient extends EventEmitter {
 
   /** Guarda o nome se não for pior que o já conhecido e aplica no contato, se ele existir. */
   private rememberName(jid: string, name: string, rank: number): boolean {
+    // v0.11.2: o nome de WhatsApp da pessoa fica guardado mesmo sem conversa individual (o remetente nos grupos)
+    try {
+      this.deps.repo.savePersonName(jid, name, rank)
+    } catch {
+      // só melhora o nome de quem mandou nos grupos
+    }
     const cur = this.knownNames.get(jid)
     if (cur && cur.rank > rank) return false
     this.knownNames.set(jid, { name, rank })
@@ -973,6 +981,7 @@ export class WhatsAppClient extends EventEmitter {
     const forms = new Set<string>()
     for (const p of u.participants) {
       const part: ParticipantLike = typeof p === 'string' ? { id: p } : p
+      this.learnPair([part.id, part.phoneNumber, part.lid], 'participants')
       for (const f of participantJids(part, (lid) => this.lidToPn.get(lid) ?? null)) {
         forms.add(f)
         if (f.endsWith('@lid')) forms.add(await this.resolveJid(f))
@@ -1014,15 +1023,27 @@ export class WhatsAppClient extends EventEmitter {
     this.deps.queue.requeue('fetch_profile', `wa:group_meta:${groupJid}`, { kind: 'group_meta', jid: groupJid }, GROUPS_JOB_PRIORITY, { revive: true })
   }
 
+  /**
+   * v0.11.2: o par @lid ↔ telefone de uma lista de JIDs que são a mesma pessoa (contato, conversa, participante), guardado
+   * com a fonte. Vale mesmo sem nome (antes só os contatos com nome ensinavam o par).
+   */
+  private learnPair(ids: ReadonlyArray<string | null | undefined>, source: LidPnSource): void {
+    const raw = ids.map(personJid).filter((j): j is string => !!j)
+    const pn = raw.find(isPnJid)
+    if (!pn) return
+    for (const lid of raw.filter(isLidJid)) if (!this.lidToPn.has(lid)) this.learnLid(lid, pn, source)
+  }
+
   /** Aplica nomes de uma lista de JIDs que são a mesma pessoa (id, telefone, @lid). */
   private async learnName(ids: Array<string | null | undefined>, name: string, rank: number): Promise<boolean> {
     const targets = new Set<string>()
-    const raw = ids.filter(WhatsAppClient.isPersonJid).map((j) => stripDevice(j))
-    const pn = raw.find((j) => !j.endsWith('@lid'))
-    for (const lid of raw.filter((j) => j.endsWith('@lid'))) {
-      if (pn && !this.lidToPn.has(lid)) this.learnLid(lid, pn)
+    const raw = [...new Set(ids.map(personJid).filter((j): j is string => !!j))]
+    this.learnPair(raw, 'contacts')
+    // v0.11.2: todas as formas (o @lid também): o remetente de grupo pode estar guardado só pelo @lid
+    for (const j of raw) {
+      targets.add(j)
+      targets.add(await this.resolveJid(j))
     }
-    for (const j of raw) targets.add(await this.resolveJid(j))
     let changed = false
     for (const j of targets) if (this.rememberName(j, name, rank)) changed = true
     return changed
@@ -1032,6 +1053,7 @@ export class WhatsAppClient extends EventEmitter {
     let named = 0
     let applied = 0
     for (const c of contacts) {
+      if (c) this.learnPair([c.id, c.phoneNumber, c.lid], 'contacts')
       const n = c ? WhatsAppClient.contactName(c) : null
       if (!n) continue
       named++
@@ -1045,6 +1067,7 @@ export class WhatsAppClient extends EventEmitter {
     let named = 0
     let applied = 0
     for (const c of chats) {
+      if (c && !isGroupJid(c.id)) this.learnPair([c.id, c.pnJid, c.lidJid], 'contacts')
       const name = (c?.name || c?.displayName)?.trim()
       if (!name) continue
       if (c.id && isGroupJid(c.id)) {
@@ -1099,7 +1122,7 @@ export class WhatsAppClient extends EventEmitter {
       try {
         const pn = toPhoneJid(await store.getPNForLID(lid))
         if (pn) {
-          this.learnLid(lid, pn)
+          this.learnLid(lid, pn, 'store')
           resolved++
         }
       } catch {
@@ -1123,7 +1146,9 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /** `@lid` → telefone quando conhecido (mapa do histórico/eventos, depois o armazenamento local do Baileys). */
-  private async resolveJid(jid: string): Promise<string> {
+  private async resolveJid(raw: string): Promise<string> {
+    // v0.11.2: a mesma forma em todo lugar (dispositivo, conta hospedada)
+    const jid = personJid(raw) ?? raw
     if (!jid.endsWith('@lid')) return jid
     // v0.10.1: a memória e os pares guardados no banco
     const known = this.pnForLid(jid)
@@ -1132,7 +1157,7 @@ export class WhatsAppClient extends EventEmitter {
       // consulta só o armazenamento local de chaves (sem rede)
       const pn = toPhoneJid(await this.sock?.signalRepository?.lidMapping?.getPNForLID(jid))
       if (pn) {
-        this.learnLid(jid, pn)
+        this.learnLid(jid, pn, 'store')
         return pn
       }
     } catch {
@@ -1177,14 +1202,16 @@ export class WhatsAppClient extends EventEmitter {
       const n = normalize(raw, opts)
       if (!n) continue
       if (n.ts > batchMax && n.ts <= bound) batchMax = n.ts
-      // v0.10.1: o par @lid ↔ telefone que a chave traz (participantAlt/remoteJidAlt) fica aprendido e guardado
-      const pair = keyLidPair(raw.key)
-      if (pair && this.lidToPn.get(pair.lid) !== pair.pn) this.learnLid(pair.lid, pair.pn)
+      // v0.10.1: o par @lid ↔ telefone que a mensagem traz (participantAlt/remoteJidAlt; v0.11.2: o `participant` do
+      // topo, no histórico) fica aprendido e guardado
+      const top = (raw as { participant?: string | null }).participant ?? null
+      const pair = keyLidPair(raw.key, top)
+      if (pair && this.lidToPn.get(pair.lid) !== pair.pn) this.learnLid(pair.lid, pair.pn, 'key')
       const lid = n.jid
       n.jid = await this.resolveJid(n.jid)
       if (n.senderJid) {
-        n.senderJid = await this.resolveJid(n.senderJid)
-        n.senderPn = n.senderPn ?? toPhoneJid(n.senderJid)
+        // v0.11.2: `sender_jid` fica como chegou (o @lid); o telefone, quando se sabe, vai em `sender_pn`
+        n.senderPn = n.senderPn ?? toPhoneJid(await this.resolveJid(n.senderJid))
       }
       // menções e citação das minhas mensagens de grupo: guarda o @lid e o telefone (casa com a conversa individual)
       if (n.targets?.length) {
@@ -1197,6 +1224,13 @@ export class WhatsAppClient extends EventEmitter {
       ready.push({ n, lid, pushName })
     }
     if (ready.length === 0) return { inserted: 0, byJid: new Map() }
+    // v0.11.2 (diagnóstico, só contagens): o remetente das mensagens de grupo de outros neste lote
+    const fromOthers = ready.filter(({ n }) => n.isGroup && !n.fromMe)
+    if (fromOthers.length) {
+      const none = fromOthers.filter(({ n }) => !n.senderJid).length
+      const noPhone = fromOthers.filter(({ n }) => n.senderJid && !n.senderPn).length
+      this.diag('wa_senders', `grupos: ${fromOthers.length} mensagem(ns) de outros; sem remetente: ${none}; @lid sem telefone: ${noPhone}`)
+    }
     // janela dos áudios automáticos pelo horário das mensagens do WhatsApp, nunca pelo relógio do PC
     const autoSince = recentSince(this.waNow(batchMax))
     // 2) grava o lote inteiro numa transação (síncrono)
@@ -1219,6 +1253,10 @@ export class WhatsAppClient extends EventEmitter {
           repo.setContactName(n.jid, known.name, known.rank)
         }
         if (n.isGroup) this.checkGroup(n.jid, n.ts)
+        // v0.11.2: o nome de quem mandou no grupo (pushName da mensagem) fica guardado para essa pessoa
+        if (n.isGroup && n.senderName) {
+          for (const j of [n.senderJid, n.senderPn]) if (j) repo.savePersonName(j, n.senderName, NAME_RANK.push)
+        }
         if (repo.insertMessage(n)) fresh.push(n)
       }
     })
@@ -1583,12 +1621,12 @@ export class WhatsAppClient extends EventEmitter {
       if (!isGroupJid(g.id) || !Array.isArray(g.participants)) continue
       const jids = new Set<string>()
       for (const p of g.participants) {
+        // v0.11.2: o par do participante ({id: @lid, phoneNumber} ou {id: telefone, lid}) guardado com a fonte
+        this.learnPair([p?.id, p?.phoneNumber, p?.lid], 'participants')
         const forms = participantJids(p, (lid) => this.lidToPn.get(lid) ?? null)
-        const pn = forms.find((j) => !j.endsWith('@lid'))
         for (const f of forms) {
           jids.add(f)
           if (!f.endsWith('@lid')) continue
-          if (pn && !this.lidToPn.has(f)) this.learnLid(f, pn)
           jids.add(await this.resolveJid(f))
         }
       }

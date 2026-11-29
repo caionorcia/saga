@@ -5,6 +5,7 @@
  * - `chat.key` = `sha256hex("sagazap-chat-v1:" + jid)`: o JID nunca sai do computador.
  */
 import { createHash, randomBytes } from 'node:crypto'
+import { personJid, resolvePnJid } from '../wa/jid'
 
 export const sha256hex = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex')
 
@@ -34,8 +35,17 @@ export const rosterHash = (normalized: string): string => sha256hex(`sagazap-v1:
 
 /** O telefone (normalizado) de um JID `@s.whatsapp.net`; null para @lid, grupos e o resto. */
 export function phoneOfJid(jid: string | null | undefined): string | null {
-  if (!jid || !jid.endsWith('@s.whatsapp.net')) return null
-  return normalizePhone(jid.slice(0, jid.lastIndexOf('@')).split(':')[0])
+  const j = personJid(jid)
+  if (!j || !j.endsWith('@s.whatsapp.net')) return null
+  return normalizePhone(j.slice(0, j.lastIndexOf('@')))
+}
+
+/**
+ * v0.11.2: o caminho único de um JID de pessoa (telefone ou @lid, com ou sem dispositivo, hospedado ou não) até o
+ * telefone normalizado: eventos, conferência dos grupos, busca, follow-ups. null se não souber; nunca o número do @lid.
+ */
+export function resolvePhone(jid: string | null | undefined, pnForLid?: ((lid: string) => string | null) | null): string | null {
+  return phoneOfJid(resolvePnJid(jid, pnForLid))
 }
 
 /** O telefone está no roster (em qualquer das formas)? */

@@ -10,10 +10,14 @@ import { CopilotoRepo } from './copilotoRepo'
 import { FollowupRepo } from './followupRepo'
 import { ConvoRepo } from './convoRepo'
 import { recentSince } from '../recent'
+import { isRealName } from '../wa/jid'
 import type { GroupAnswer, ReasonCode, ReplyDecision, ReplyDecisionSource, ReplyReasonCode, ReplyVerdict, Verdict } from '../../shared/feedback'
 
 /** Qualidade da fonte do nome guardado em `push_name` (maior vence; empate: o mais novo). */
 export const NAME_RANK = { push: 1, profile: 2, addressBook: 3 } as const
+
+/** v0.11.2: de onde veio um par @lid → telefone (só para o diagnóstico; ver `schema-v24.sql`). */
+export type LidPnSource = 'key' | 'history' | 'event' | 'contacts' | 'participants' | 'store'
 
 export type TranscriptStatus = 'done' | 'failed' | 'unavailable'
 
@@ -746,10 +750,10 @@ export class Repo {
    * mensagens desse @lid ainda sem telefone ganham o `sender_pn` (as dos grupos de mentorados voltam ao Copiloto).
    * Quantos grupos ganharam a forma nova.
    */
-  linkLidPhone(lid: string, pn: string): number {
+  linkLidPhone(lid: string, pn: string, source: LidPnSource | null = null): number {
     let groups = 0
     this.inTx(() => {
-      this.saveLidPn(lid, pn)
+      this.saveLidPn(lid, pn, source)
       const res = this.db
         .prepare(
           `INSERT OR IGNORE INTO group_members(group_jid, member_jid)
@@ -764,14 +768,71 @@ export class Repo {
   }
 
   /** v0.10.1: guarda o par @lid → telefone (os dois sem dispositivo). `true` se mudou. */
-  saveLidPn(lid: string, pn: string): boolean {
+  saveLidPn(lid: string, pn: string, source: LidPnSource | null = null): boolean {
     const res = this.db
       .prepare(
-        `INSERT INTO lid_pn(lid, pn, updated_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn, updated_at = excluded.updated_at WHERE lid_pn.pn <> excluded.pn`
+        `INSERT INTO lid_pn(lid, pn, updated_at, source) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn, updated_at = excluded.updated_at, source = excluded.source
+           WHERE lid_pn.pn <> excluded.pn`
       )
-      .run(lid, pn, this.clock.now())
+      .run(lid, pn, this.clock.now(), source)
+    // o mesmo par vindo de outra fonte: só registra a fonte se ainda não havia (nunca muda o telefone)
+    if (Number(res.changes) === 0 && source) this.db.prepare('UPDATE lid_pn SET source = ?2 WHERE lid = ?1 AND source IS NULL').run(lid, source)
     return Number(res.changes) > 0
+  }
+
+  /** v0.11.2: de onde veio o par guardado para um @lid (diagnóstico), ou null. */
+  lidPnSource(lid: string): LidPnSource | null {
+    const r = this.db.prepare('SELECT source FROM lid_pn WHERE lid = ?').get(lid) as Row | undefined
+    return (r?.source as LidPnSource | null | undefined) ?? null
+  }
+
+  /**
+   * v0.11.2: guarda o nome que a pessoa usa no WhatsApp (por JID de pessoa normalizado), se não for pior que o já
+   * guardado. Nunca número como nome. Mudou: as mensagens de grupo dessa pessoa dos últimos 30 dias voltam ao Copiloto
+   * (o mesmo id, com o nome). `true` se mudou.
+   */
+  savePersonName(jid: string, name: string, rank: number): boolean {
+    const t = name.trim()
+    if (!isRealName(t) || !(jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'))) return false
+    const res = this.db
+      .prepare(
+        `INSERT INTO person_names(jid, name, rank, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(jid) DO UPDATE SET name = excluded.name, rank = excluded.rank, updated_at = excluded.updated_at
+           WHERE person_names.rank <= excluded.rank AND (person_names.name <> excluded.name OR person_names.rank < excluded.rank)`
+      )
+      .run(jid, t, rank, this.clock.now())
+    const changed = Number(res.changes) > 0
+    if (changed && this.getSetting('copiloto.enabled') === '1') {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO copiloto_dirty(ref, jid)
+           SELECT 'm:' || id, jid FROM messages
+            WHERE from_me = 0 AND jid LIKE '%@g.us' AND (sender_jid = ?1 OR sender_pn = ?1) AND ts >= ?2`
+        )
+        .run(jid, this.clock.now() - 30 * 86_400_000)
+    }
+    return changed
+  }
+
+  /**
+   * v0.11.2: o nome de WhatsApp de uma pessoa por qualquer das formas dela (telefone, @lid): o melhor entre os nomes
+   * guardados (`person_names`) e o da conversa individual (sem o nome personalizado do mentor). null sem nome; nunca
+   * número.
+   */
+  personName(jids: ReadonlyArray<string | null | undefined>): string | null {
+    const list = [...new Set(jids.filter((j): j is string => typeof j === 'string' && !!j))]
+    if (list.length === 0) return null
+    const rows = this.db
+      .prepare(
+        `SELECT name, rank FROM person_names WHERE jid IN (SELECT value FROM json_each(?1))
+         UNION ALL SELECT push_name AS name, name_rank AS rank FROM contacts
+          WHERE jid IN (SELECT value FROM json_each(?1)) AND is_group = 0 AND push_name IS NOT NULL
+         ORDER BY rank DESC`
+      )
+      .all(JSON.stringify(list)) as Row[]
+    for (const r of rows) if (isRealName(r.name as string)) return (r.name as string).trim()
+    return null
   }
 
   /** v0.10.1: o telefone guardado para um @lid (sem dispositivo), ou null. */
@@ -1163,6 +1224,19 @@ export class Repo {
     // v0.10.1: a mesma mensagem chegou de novo com o telefone de quem mandou (antes guardada só com o @lid)
     const pn = m.fromMe ? null : senderPnOf(m)
     if (!inserted && pn) this.db.prepare('UPDATE messages SET sender_pn = ? WHERE id = ? AND jid = ? AND sender_pn IS NULL').run(pn, m.id, m.jid)
+    // v0.11.2: guardada antes sem remetente (histórico com o remetente só no topo da mensagem): ganha quem mandou, o nome
+    // e a chave para citar (os gatilhos devolvem a mensagem ao Copiloto com o mesmo id)
+    if (!inserted && !m.fromMe && m.senderJid) {
+      this.db
+        .prepare(
+          `UPDATE messages SET sender_jid = ?1, wa_key_json = COALESCE(?4, wa_key_json)
+            WHERE id = ?2 AND jid = ?3 AND from_me = 0 AND sender_jid IS NULL`
+        )
+        .run(m.senderJid, m.id, m.jid, m.waKeyJson ?? null)
+    }
+    if (!inserted && !m.fromMe && m.senderName) {
+      this.db.prepare('UPDATE messages SET sender_name = ?1 WHERE id = ?2 AND jid = ?3 AND from_me = 0 AND sender_name IS NULL').run(m.senderName, m.id, m.jid)
+    }
     if (inserted && m.fromMe && m.targets?.length) {
       const ins = this.db.prepare('INSERT OR IGNORE INTO message_targets(msg_id, target_jid) VALUES (?, ?)')
       for (const t of new Set(m.targets)) ins.run(m.id, t)
