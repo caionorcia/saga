@@ -642,9 +642,9 @@ export class SagaService extends EventEmitter {
       }
       try {
         // v0.13.0: o mentor (ou, num grupo, a equipe) escreveu: os alertas de antes se resolvem, de todos os tipos; o
-        // mentor num grupo também resolve as conversas individuais respondidas nele ("Respondido no grupo")
+        // mentor (ou a equipe) num grupo também resolve as conversas individuais respondidas nele ("Respondido no grupo")
         const isGroupMsg = m.jid.endsWith('@g.us')
-        repo.resolveAlerts({ jids: [m.jid], individuals: m.fromMe && isGroupMsg })
+        repo.resolveAlerts({ jids: [m.jid], individuals: isGroupMsg && (m.fromMe || repo.isTeamSender(m)) })
         if (m.fromMe) {
           // um envio de estado desconhecido nessa conversa: a mensagem apareceu?
           this.verifyUnknownSends(m.jid)

@@ -898,6 +898,25 @@ describe('SagaService', () => {
       expect((await service.listResolvedAlerts(JID))[0].resolvedReason).toBe('grupo')
     })
 
+    it('v0.13.0: a equipe responde no grupo do mentorado: o alerta da conversa individual sai (motivo grupo)', async () => {
+      const G = '120363025555555555@g.us'
+      const TEAM = '5511900001111@s.whatsapp.net'
+      repo.setTeamJids([TEAM])
+      await service.start()
+      repo.upsertContact({ jid: G, isGroup: true })
+      repo.setGroupMembers(G, [JID, TEAM])
+      ins('c1', NOW - 60_000)
+      repo.upsertAlert({ jid: JID, kind: 'desanimo', detail: 'd', msgId: 'c1' })
+      await emit('messages.upsert', {
+        type: 'notify',
+        messages: [
+          { key: { remoteJid: G, fromMe: false, id: 'g9', participant: TEAM }, messageTimestamp: Math.floor(NOW / 1000), pushName: 'Equipe', message: { conversation: 'Ana, estamos aqui' } }
+        ]
+      })
+      expect(await service.listAlerts(JID)).toEqual([])
+      expect((await service.listResolvedAlerts(JID))[0].resolvedReason).toBe('grupo')
+    })
+
     it('v0.13.0: varredura ao abrir (a primeira depois de atualizar) e a cada 15 min (7 dias sem mensagem nova)', async () => {
       ins('c1', NOW - 60_000)
       ins('me', NOW - 30_000, true)

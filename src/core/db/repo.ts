@@ -386,19 +386,24 @@ export { GROUP_ANSWER_MAX_MEMBERS }
  * (b) em qualquer grupo, a mensagem que menciona (@) o contato ou cita uma mensagem dele.
  * v0.9.0: cada parte pelos índices (os grupos do contato → as mensagens do mentor neles; as menções ao contato), sem varrer
  * todas as mensagens do mentor; o horário (13 dígitos) compara como texto.
+ * v0.13.0: `withTeam` (só para resolver alertas): a mensagem de alguém da equipe no grupo conta como a do mentor. O
+ * "Para responder" continua só com as do mentor.
  */
-const GROUP_ANSWER_SQL = (cjid: string, since: string) => `NULLIF(MAX(
+const GROUP_ANSWER_SQL = (cjid: string, since: string, withTeam = false) => {
+  const mine = (a: string) => (withTeam ? `(${a}.from_me = 1 OR ${TEAM_MSG_SQL(a)})` : `${a}.from_me = 1`)
+  return `NULLIF(MAX(
   COALESCE((SELECT gm.ts || ' ' || gm.jid FROM messages gm INDEXED BY idx_messages_jid_from_me_ts
              WHERE gm.jid IN (SELECT gs.group_jid FROM group_sizes gs
                                WHERE gs.members <= ${GROUP_ANSWER_MAX_MEMBERS} AND gs.group_jid LIKE '%@g.us'
                                  AND gs.group_jid IN (SELECT g.group_jid FROM group_members g WHERE g.member_jid = ${cjid}
                                                       UNION SELECT s.jid FROM messages s WHERE s.sender_jid = ${cjid}
                                                       UNION SELECT p.jid FROM messages p WHERE p.sender_pn = ${cjid}))
-               AND gm.from_me = 1 AND gm.ts > ${since}
+               AND ${mine('gm')} AND gm.ts > ${since}
              ORDER BY gm.ts DESC LIMIT 1), ''),
   COALESCE((SELECT gm.ts || ' ' || gm.jid FROM message_targets t INDEXED BY idx_message_targets_target CROSS JOIN messages gm ON gm.id = t.msg_id
-             WHERE t.target_jid = ${cjid} AND gm.from_me = 1 AND gm.ts > ${since} AND gm.jid LIKE '%@g.us'
+             WHERE t.target_jid = ${cjid} AND ${mine('gm')} AND gm.ts > ${since} AND gm.jid LIKE '%@g.us'
              ORDER BY gm.ts DESC LIMIT 1), '')), '')`
+}
 
 function parseSources(json: unknown): KbSource[] {
   if (typeof json !== 'string') return []
@@ -621,6 +626,13 @@ export class Repo {
   teamJids(): ReadonlySet<string> {
     this.teamCache ??= new Set((this.db.prepare('SELECT jid FROM team_jids').all() as Row[]).map((r) => r.jid as string))
     return this.teamCache
+  }
+
+  /** v0.13.0: a mensagem de grupo recebida é de alguém da equipe (pelo remetente, telefone ou @lid)? */
+  isTeamSender(m: Pick<NormalizedMessage, 'fromMe' | 'senderJid' | 'senderPn'>): boolean {
+    if (m.fromMe) return false
+    const team = this.teamJids()
+    return team.size > 0 && ((!!m.senderJid && team.has(m.senderJid)) || (!!m.senderPn && team.has(m.senderPn)))
   }
 
   /** Troca a lista da equipe (recalculada pela integração). `true` se mudou. */
@@ -1336,7 +1348,8 @@ export class Repo {
    * no histórico, marcado como resolvido e com o motivo — quando, depois da mensagem que o motivou (no alerta marcado pelo
    * mentor, depois de ele marcar):
    * 1. o mentor escreve na conversa ('respondido'); num grupo, alguém da equipe escreve nele ('equipe'); numa conversa
-   *    individual, o mentor escreve no grupo do mentorado do jeito que conta como "Respondido no grupo" ('grupo');
+   *    individual, o mentor ou alguém da equipe escreve no grupo do mentorado do jeito que conta como "Respondido no
+ *    grupo" ('grupo'; a equipe conta só aqui, não no "Para responder");
    * 2. a conversa é marcada "não precisa responder" (pelo mentor, pela regra do agradecimento ou pela IA) para essa
    *    mensagem ou uma mais nova ('nao_precisa');
    * 3. passam 7 dias sem mensagem nova do mentorado desde a criação do alerta ('expirado').
@@ -1362,7 +1375,7 @@ export class Repo {
                          SELECT 1 FROM messages tm WHERE tm.jid = act.jid AND tm.ts >= act.base AND tm.id IS NOT act.msg_id
                             AND ${TEAM_MSG_SQL('tm')})
                     THEN 'equipe'
-                  WHEN act.jid NOT LIKE '%@g.us' AND ${GROUP_ANSWER_SQL('act.jid', 'act.base')} IS NOT NULL
+                  WHEN act.jid NOT LIKE '%@g.us' AND ${GROUP_ANSWER_SQL('act.jid', 'act.base', true)} IS NOT NULL
                     THEN 'grupo'
                   WHEN EXISTS (SELECT 1 FROM reply_checks rc JOIN messages rm ON rm.id = rc.msg_id
                                 WHERE rc.jid = act.jid AND rm.ts >= act.base AND COALESCE(rc.user_needs, rc.app_needs) = 0)

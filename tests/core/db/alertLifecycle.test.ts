@@ -64,6 +64,18 @@ describe('ciclo de vida dos alertas (v0.13.0)', () => {
         expect(reasonOf(A, kind)).toBe('grupo')
       })
 
+      it('regra 1: a equipe escreve no grupo do mentorado → grupo (o "Para responder" continua só com o mentor)', () => {
+        repo.setTeamJids([TEAM])
+        repo.setGroupMembers(G, [A, TEAM, '5511911112222@s.whatsapp.net'])
+        repo.insertMessage(msg({ id: 'c1', ts: NOW - H }))
+        repo.upsertAlert({ jid: A, kind, detail: 'x', msgId: 'c1' })
+        repo.insertMessage(msg({ id: 'g1', jid: G, ts: NOW - H / 2, senderJid: TEAM, isGroup: true, text: 'Ana, a equipe responde' }))
+        expect(repo.resolveAlerts({ jids: [G], individuals: true }).map((r) => r.reason)).toEqual(['grupo'])
+        expect(reasonOf(A, kind)).toBe('grupo')
+        expect(repo.groupAnswer(A)).toBeNull()
+        expect(repo.listContacts({ includeHidden: true }).find((c) => c.jid === A)!.replyDecision).toBeNull()
+      })
+
       it('regra 2: "não precisa responder" (mentor) resolve na hora → nao_precisa', () => {
         repo.insertMessage(msg({ id: 'c1', ts: NOW - H }))
         repo.upsertAlert({ jid: A, kind, detail: 'x', msgId: 'c1' })
@@ -122,6 +134,15 @@ describe('ciclo de vida dos alertas (v0.13.0)', () => {
     expect(repo.resolveAlerts()).toEqual([])
     clock.advance(4 * 24 * H)
     expect(repo.resolveAlerts().map((r) => r.reason)).toEqual(['expirado'])
+  })
+
+  it('equipe num grupo grande (sem @ nem citação) não resolve a conversa individual', () => {
+    repo.setTeamJids([TEAM])
+    repo.setGroupMembers(G, [A, TEAM, ...Array.from({ length: 12 }, (_, i) => `55119000000${String(i).padStart(2, '0')}@s.whatsapp.net`)])
+    repo.insertMessage(msg({ id: 'c1', ts: NOW - H }))
+    repo.upsertAlert({ jid: A, kind: 'urgente', detail: 'x', msgId: 'c1' })
+    repo.insertMessage(msg({ id: 'g1', jid: G, ts: NOW - H / 2, senderJid: TEAM, isGroup: true }))
+    expect(repo.resolveAlerts()).toEqual([])
   })
 
   it('mensagem de outro participante (não equipe) no grupo não resolve', () => {
