@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Alert, Analysis, AppState, Contact } from '../../shared/api'
+import type { Alert, Analysis, AppState, Contact, ResolvedAlert } from '../../shared/api'
 import { ContactList, type ContactView } from './components/ContactList'
 import { Conversation } from './components/Conversation'
 import { QrCode } from './components/QrCode'
@@ -127,6 +127,8 @@ function Main({
   const [contact, setContact] = useState<Contact | null>(null)
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
   const [alerts, setAlerts] = useState<Alert[]>([])
+  /** v0.13.0: histórico de alertas resolvidos da conversa aberta */
+  const [resolvedAlerts, setResolvedAlerts] = useState<ResolvedAlert[]>([])
   /** a conversa não precisa de resposta e a IA não foi chamada (sem resumo) */
   const [skipped, setSkipped] = useState(false)
   /** "Envio direto" ligado: o texto do painel fala do botão Enviar */
@@ -170,8 +172,13 @@ function Main({
         .listAlerts(selected)
         .then((a) => alive && setAlerts(a))
         .catch(() => {})
+      window.saga
+        .listResolvedAlerts(selected)
+        .then((a) => alive && setResolvedAlerts(a))
+        .catch(() => {})
     }
     setAlerts([])
+    setResolvedAlerts([])
     void load()
     const off = window.saga.onContactsChanged(() => void load())
     return () => {
@@ -204,6 +211,7 @@ function Main({
           contact={contact}
           analysis={analysis}
           alerts={alerts.filter((a) => a.jid === contact.jid)}
+          resolvedAlerts={resolvedAlerts.filter((a) => a.jid === contact.jid)}
           onOpenChat={onSelect}
           summarySkipped={skipped}
           focusMessage={focusMsg && focusMsg.jid === contact.jid ? focusMsg : null}

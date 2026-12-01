@@ -163,3 +163,36 @@ describe('Configurações: "Qualidade dos alertas"', () => {
     await waitFor(() => expect(within(sec).queryByText(/Arquivo salvo/)).toBeNull())
   })
 })
+
+describe('Conversation: histórico de alertas resolvidos (v0.13.0)', () => {
+  it('mostra "Resolvido (motivo)" e aceita 👍/👎 no alerta resolvido (exato)', async () => {
+    const ctl = createFakeSaga()
+    window.saga = ctl.api
+    const contact = (await ctl.api.listContacts(true)).find((c) => c.jid === JID)!
+    const now = Date.now()
+    const resolved = [
+      { id: 901, jid: JID, kind: 'desanimo' as const, detail: 'Parecia cansada', msgId: null, createdAt: now - 3_600_000, source: 'ai' as const, rating: null, dismissedAt: now, resolvedReason: 'respondido' as const },
+      { id: 902, jid: JID, kind: 'urgente' as const, detail: 'Prazo apertado', msgId: null, createdAt: now - 3_600_000, source: 'ai' as const, rating: null, dismissedAt: now, resolvedReason: 'equipe' as const },
+      { id: 903, jid: JID, kind: 'travado' as const, detail: 'Travou no módulo', msgId: null, createdAt: now - 3_600_000, source: 'ai' as const, rating: null, dismissedAt: now, resolvedReason: 'grupo' as const },
+      { id: 904, jid: JID, kind: 'reuniao' as const, detail: 'Quer call', msgId: null, createdAt: now - 3_600_000, source: 'ai' as const, rating: null, dismissedAt: now, resolvedReason: 'nao_precisa' as const },
+      { id: 905, jid: JID, kind: 'esperando' as const, detail: 'x', msgId: null, createdAt: now - 3_600_000, source: 'rule' as const, rating: null, dismissedAt: now, resolvedReason: 'expirado' as const }
+    ]
+    render(<Conversation contact={contact} analysis={null} alerts={[]} resolvedAlerts={resolved} />)
+    expect(screen.getByText('Alertas resolvidos (5)')).toBeTruthy()
+    for (const t of ['Resolvido (respondido)', 'Resolvido (equipe respondeu)', 'Resolvido (respondido no grupo)', 'Resolvido (não precisa responder)', 'Resolvido (expirou)']) {
+      expect(screen.getByText(t)).toBeTruthy()
+    }
+    const item = screen.getByText('Parecia cansada').closest('li')!
+    // o "esperando" resolvido não é avaliado
+    expect(within(screen.getByText('Resolvido (expirou)').closest('li')!).queryByRole('button', { name: 'Alerta correto' })).toBeNull()
+    fireEvent.click(within(item).getByRole('button', { name: 'Alerta correto' }))
+    expect(ctl.calls.find((c) => c.method === 'rateAlert')!.args).toEqual([901, 'up', undefined, true])
+    fireEvent.click(within(screen.getByText('Prazo apertado').closest('li')!).getByRole('button', { name: 'Alerta errado' }))
+    const dlg = screen.getByRole('dialog', { name: 'O que está errado neste alerta?' })
+    fireEvent.click(within(dlg).getByRole('radio', { name: 'Era brincadeira/ironia' }))
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Salvar' }))
+    await waitFor(() => expect(ctl.calls.filter((c) => c.method === 'rateAlert').map((c) => c.args)).toContainEqual([902, 'down', { code: 'brincadeira' }, true]))
+    // continua no histórico, marcado 👎
+    expect(within(screen.getByText('Prazo apertado').closest('li')!).getByRole('button', { name: 'Alerta errado' }).getAttribute('aria-pressed')).toBe('true')
+  })
+})

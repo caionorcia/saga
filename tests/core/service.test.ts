@@ -841,19 +841,89 @@ describe('SagaService', () => {
       expect(lines.join('\n')).not.toMatch(/amanhã|5547999998888|SEGREDO|gsk_/)
     })
 
-    it('resposta do mentor resolve urgente/travado/reunião/esperando; desânimo fica até resolver à mão', async () => {
+    it('v0.13.0: resposta do mentor resolve todos os tipos, desânimo incluído (motivo respondido); "Resolver" grava manual', async () => {
       await service.start()
       ins('c1', NOW - 60_000)
       for (const kind of ['urgente', 'travado', 'reuniao', 'esperando', 'desanimo'] as const) {
         repo.upsertAlert({ jid: JID, kind, detail: kind, msgId: 'c1' })
       }
+      expect(service.state().triage.withAlerts).toBe(1)
       await emit('messages.upsert', { type: 'notify', messages: [wamsg({ id: 'me1', fromMe: true, ts: NOW, text: 'Respondi' })] })
-      expect((await service.listAlerts(JID)).map((a) => a.kind)).toEqual(['desanimo'])
+      expect(await service.listAlerts(JID)).toEqual([])
+      const hist = await service.listResolvedAlerts(JID)
+      expect(hist).toHaveLength(5)
+      expect(new Set(hist.map((a) => a.resolvedReason))).toEqual(new Set(['respondido']))
+      expect(service.state().triage.withAlerts).toBe(0)
+      // um sinal novo depois cria outro alerta normalmente; "Resolver" grava o motivo manual
+      ins('c2', NOW + 1_000)
+      repo.upsertAlert({ jid: JID, kind: 'desanimo', detail: 'de novo', msgId: 'c2' })
       const changed = vi.fn()
       service.onContactsChanged(changed)
       await service.dismissAlert(JID, 'desanimo')
       expect(await service.listAlerts(JID)).toEqual([])
+      expect((await service.listResolvedAlerts(JID))[0]).toMatchObject({ detail: 'de novo', resolvedReason: 'manual' })
       await vi.waitFor(() => expect(changed).toHaveBeenCalled())
+    })
+
+    it('v0.13.0: a equipe escreve no grupo: os alertas do grupo saem (motivo equipe)', async () => {
+      const G = '120363025555555555@g.us'
+      const TEAM = '5511900001111@s.whatsapp.net'
+      repo.setTeamJids([TEAM])
+      await service.start()
+      repo.upsertContact({ jid: G, isGroup: true })
+      repo.insertMessage({ id: 'g1', jid: G, fromMe: false, ts: NOW - 60_000, kind: 'text', text: 'socorro', mediaKeyJson: null, durationSec: null, isGroup: true, senderJid: JID })
+      repo.upsertAlert({ jid: G, kind: 'desanimo', detail: 'd', msgId: 'g1' })
+      await emit('messages.upsert', {
+        type: 'notify',
+        messages: [
+          { key: { remoteJid: G, fromMe: false, id: 'g2', participant: TEAM }, messageTimestamp: Math.floor(NOW / 1000), pushName: 'Equipe', message: { conversation: 'Oi! Vamos ver juntos' } }
+        ]
+      })
+      expect(await service.listAlerts(G)).toEqual([])
+      expect((await service.listResolvedAlerts(G))[0].resolvedReason).toBe('equipe')
+    })
+
+    it('v0.13.0: o mentor responde no grupo do mentorado: o alerta da conversa individual sai (motivo grupo)', async () => {
+      const G = '120363025555555555@g.us'
+      await service.start()
+      repo.upsertContact({ jid: G, isGroup: true })
+      repo.setGroupMembers(G, [JID, OWN.replace(':3', '')])
+      ins('c1', NOW - 60_000)
+      repo.upsertAlert({ jid: JID, kind: 'urgente', detail: 'u', msgId: 'c1' })
+      await emit('messages.upsert', {
+        type: 'notify',
+        messages: [{ key: { remoteJid: G, fromMe: true, id: 'g9' }, messageTimestamp: Math.floor(NOW / 1000), message: { conversation: 'Ana, respondi aqui' } }]
+      })
+      expect(await service.listAlerts(JID)).toEqual([])
+      expect((await service.listResolvedAlerts(JID))[0].resolvedReason).toBe('grupo')
+    })
+
+    it('v0.13.0: varredura ao abrir (a primeira depois de atualizar) e a cada 15 min (7 dias sem mensagem nova)', async () => {
+      ins('c1', NOW - 60_000)
+      ins('me', NOW - 30_000, true)
+      repo.upsertAlert({ jid: JID, kind: 'desanimo', detail: 'respondido antes da atualização', msgId: 'c1' })
+      const B = '5511988887777@s.whatsapp.net'
+      repo.upsertContact({ jid: B })
+      repo.insertMessage({ id: 'b1', jid: B, fromMe: false, ts: NOW - 60_000, kind: 'text', text: 'urgente', mediaKeyJson: null, durationSec: null })
+      repo.upsertAlert({ jid: B, kind: 'urgente', detail: 'u', msgId: 'b1' })
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        await service.start()
+        expect(repo.listAlerts().map((a) => a.jid)).toEqual([B])
+        expect((await service.listResolvedAlerts(JID))[0].resolvedReason).toBe('respondido')
+        clock.advance(7 * 24 * 3_600_000)
+        vi.advanceTimersByTime(15 * 60_000)
+        // o urgente expirou; a conversa ainda espera resposta, então a regra "esperando" (48 h) vale por si
+        expect(repo.listAlerts().map((a) => a.kind)).toEqual(['esperando'])
+        expect((await service.listResolvedAlerts(B)).map((a) => [a.kind, a.resolvedReason])).toEqual([['urgente', 'expirado']])
+        // mais 7 dias sem mensagem nova: o "esperando" também expira e não volta na mesma espera
+        clock.advance(7 * 24 * 3_600_000)
+        vi.advanceTimersByTime(15 * 60_000)
+        expect(repo.listAlerts()).toEqual([])
+        expect(service.state().triage.withAlerts).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('"esperando" nasce por regra depois de 48 h sem resposta; resolvido à mão não volta na mesma espera', async () => {

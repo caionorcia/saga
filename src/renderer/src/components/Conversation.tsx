@@ -1,6 +1,7 @@
 import { hideRawMentions, shownName } from '../../../shared/names'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Alert, AlertKind, Analysis, Contact, FeedbackResult, MessageView, ReplyDecision, ReplyReason } from '../../../shared/api'
+import type { Alert, AlertKind, Analysis, Contact, FeedbackResult, MessageView, ReplyDecision, ReplyReason, ResolvedAlert } from '../../../shared/api'
+import { RESOLVED_REASON_LABEL } from '../../../shared/triage'
 import { feedbackErrorText } from '../../../shared/feedbackErrors'
 import { alertChipLabel, formatDay, formatDayHeading, formatDuration, formatTime, initials, sameDay } from '../format'
 import { AlertIcon } from './Alerts'
@@ -14,6 +15,8 @@ interface Props {
   analysis: Analysis | null
   /** alertas ativos desta conversa (mais graves primeiro) */
   alerts?: Alert[]
+  /** v0.13.0: alertas já resolvidos desta conversa (histórico), mais novos primeiro */
+  resolvedAlerts?: ResolvedAlert[]
   /** "Resolver" */
   onDismissAlert?: (kind: AlertKind) => void
   /** abrir outra conversa (ex.: o grupo onde o mentor respondeu) */
@@ -30,12 +33,13 @@ const HIGHLIGHT_MS = 2_500
 /** v0.9.0: mensagens por página da conversa (o histórico completo pode ter milhares) */
 export const PAGE = 200
 
-export function Conversation({ contact, analysis, alerts = [], onDismissAlert, onOpenChat, summarySkipped, focusMessage, forceSendToggle }: Props) {
+export function Conversation({ contact, analysis, alerts = [], resolvedAlerts = [], onDismissAlert, onOpenChat, summarySkipped, focusMessage, forceSendToggle }: Props) {
   const [messages, setMessages] = useState<MessageView[] | null>(null)
   const [highlight, setHighlight] = useState<string | null>(null)
   /** avaliações feitas agora (antes de a lista de alertas voltar do processo principal) */
   const [rated, setRated] = useState<Map<number, 'up' | 'down'>>(new Map())
-  const [downFor, setDownFor] = useState<Alert | null>(null)
+  /** 👎 aberto; `exact`: alerta do histórico (já resolvido) */
+  const [downFor, setDownFor] = useState<(Alert & { exact?: boolean }) | null>(null)
   const [missedOpen, setMissedOpen] = useState(false)
   /** "Não precisa responder" aberto (do cabeçalho, ou do 👎 no "esperando": o id do alerta) */
   const [noReplyOpen, setNoReplyOpen] = useState<{ alertId: number | null } | null>(null)
@@ -174,11 +178,10 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
       else n.delete(id)
       return n
     })
-  const rateUp = (a: Alert) => {
+  const rateUp = (a: Alert, exact = false) => {
     mark(a.id, 'up')
     thank()
-    window.saga
-      .rateAlert(a.id, 'up')
+    ;(exact ? window.saga.rateAlert(a.id, 'up', undefined, true) : window.saga.rateAlert(a.id, 'up'))
       .then(saved)
       .catch((e: unknown) => {
         mark(a.id, null)
@@ -292,6 +295,15 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
           onRateDown={(a) => (a.kind === 'esperando' ? setNoReplyOpen({ alertId: a.id }) : setDownFor(a))}
         />
       )}
+      {resolvedAlerts.length > 0 && (
+        <ResolvedAlerts
+          alerts={resolvedAlerts.map((a) => (rated.has(a.id) ? { ...a, rating: rated.get(a.id)! } : a))}
+          canShow={(id) => !!messages?.some((m) => m.id === id)}
+          onShow={showMessage}
+          onRateUp={(a) => rateUp(a, true)}
+          onRateDown={(a) => setDownFor({ ...a, exact: true })}
+        />
+      )}
       {toast && <Toast text={toast.text} seq={toast.seq} onDone={() => setToast(null)} />}
       {downFor && (
         <RateDownDialog
@@ -302,8 +314,7 @@ export function Conversation({ contact, analysis, alerts = [], onDismissAlert, o
             setDownFor(null)
             mark(a.id, 'down')
             thank()
-            window.saga
-              .rateAlert(a.id, 'down', reason)
+            ;(a.exact ? window.saga.rateAlert(a.id, 'down', reason, true) : window.saga.rateAlert(a.id, 'down', reason))
               .then(saved)
               .catch((e: unknown) => {
                 mark(a.id, null)
@@ -498,6 +509,82 @@ function AlertBar({
         })}
       </ul>
     </section>
+  )
+}
+
+/**
+ * v0.13.0: o histórico de alertas da conversa (fechado por padrão): cada alerta resolvido com "Resolvido (motivo)" e
+ * 👍/👎 (a avaliação continua valendo para o aprendizado). O "esperando" resolvido não é avaliado.
+ */
+function ResolvedAlerts({
+  alerts,
+  canShow,
+  onShow,
+  onRateUp,
+  onRateDown
+}: {
+  alerts: ResolvedAlert[]
+  canShow: (id: string) => boolean
+  onShow: (id: string) => void
+  onRateUp: (a: ResolvedAlert) => void
+  onRateDown: (a: ResolvedAlert) => void
+}) {
+  return (
+    <details className="alert-history">
+      <summary className="muted small">Alertas resolvidos ({alerts.length})</summary>
+      <ul>
+        {alerts.map((a) => {
+          const label = alertChipLabel(a.kind, null, a.dismissedAt)
+          const resolvedText = a.resolvedReason ? `Resolvido (${RESOLVED_REASON_LABEL[a.resolvedReason]})` : 'Resolvido'
+          const linkable = a.msgId !== null && canShow(a.msgId)
+          const body = (
+            <>
+              <span className={`alert-chip alert-${a.kind}`}>
+                <AlertIcon kind={a.kind} />
+                {label}
+              </span>
+              <span className="alert-detail">{a.kind === 'esperando' ? 'Sem resposta há mais de 2 dias.' : a.detail}</span>
+            </>
+          )
+          return (
+            <li key={a.id} className="alert-item is-resolved">
+              {linkable ? (
+                <button type="button" className="alert-main" title="Ver a mensagem na conversa" onClick={() => onShow(a.msgId!)}>
+                  {body}
+                </button>
+              ) : (
+                <span className="alert-main">{body}</span>
+              )}
+              <span className="resolved-label muted small">{resolvedText}</span>
+              {a.kind !== 'esperando' && (
+                <span className="alert-rate" role="group" aria-label={`Avaliar o alerta resolvido ${label}`}>
+                  <button
+                    type="button"
+                    className={`rate-btn${a.rating === 'up' ? ' is-on' : ''}`}
+                    aria-label="Alerta correto"
+                    aria-pressed={a.rating === 'up'}
+                    title="O alerta estava certo"
+                    onClick={() => a.rating !== 'up' && onRateUp(a)}
+                  >
+                    <span aria-hidden="true">👍</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`rate-btn${a.rating === 'down' ? ' is-on' : ''}`}
+                    aria-label="Alerta errado"
+                    aria-pressed={a.rating === 'down'}
+                    title="O alerta estava errado: conte o porquê"
+                    onClick={() => onRateDown(a)}
+                  >
+                    <span aria-hidden="true">👎</span>
+                  </button>
+                </span>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </details>
   )
 }
 

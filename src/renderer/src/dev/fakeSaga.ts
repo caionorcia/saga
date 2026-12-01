@@ -19,6 +19,7 @@ import type {
   Contact,
   MessageView,
   RecentEvent,
+  ResolvedAlert,
   SagaApi,
   SendView,
   SettingsView
@@ -150,6 +151,10 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     demo.flatMap((c) => (c.analysis ? [[c.jid, c.analysis] as const] : []))
   )
   let alertSeq = 0
+  /** v0.13.0: os alertas resolvidos (histórico da conversa), mais novos primeiro */
+  const resolved = new Map<string, ResolvedAlert[]>()
+  const resolve = (a: Alert, reason: ResolvedAlert['resolvedReason']) =>
+    resolved.set(a.jid, [{ ...a, dismissedAt: Date.now(), resolvedReason: reason }, ...(resolved.get(a.jid) ?? [])])
   const alerts = new Map<string, Alert[]>(
     demo.map(
       (c) =>
@@ -680,8 +685,10 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
             .filter((c) => !hidden.has(c.jid))
             .flatMap((c) => activeAlerts(c.jid))
             .sort((a, b) => alertSeverity(a.kind) - alertSeverity(b.kind)),
+    listResolvedAlerts: async (jid) => [...(resolved.get(jid) ?? [])],
     dismissAlert: async (jid, kind: AlertKind) => {
       record('dismissAlert', [jid, kind], undefined)
+      for (const a of alerts.get(jid) ?? []) if (a.kind === kind) resolve(a, 'manual')
       alerts.set(
         jid,
         (alerts.get(jid) ?? []).filter((a) => a.kind !== kind)
@@ -689,8 +696,19 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       contactListeners.forEach((l) => l())
       emitState()
     },
-    rateAlert: async (alertId, verdict, reason) => {
-      record('rateAlert', [alertId, verdict, reason], undefined)
+    rateAlert: async (alertId, verdict, reason, exact) => {
+      record('rateAlert', exact ? [alertId, verdict, reason, exact] : [alertId, verdict, reason], undefined)
+      if (exact) {
+        // v0.13.0: avaliação de um alerta do histórico (já resolvido)
+        for (const list of resolved.values()) {
+          const r = list.find((x) => x.id === alertId)
+          if (r) {
+            r.rating = verdict
+            contactListeners.forEach((l) => l())
+            return { note: null }
+          }
+        }
+      }
       for (const [jid, list] of alerts) {
         const a = list.find((x) => x.id === alertId)
         if (!a) continue
@@ -717,6 +735,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         if (verdict === 'up') a.rating = 'up'
         else {
           const rest = list.filter((x) => x.id !== alertId)
+          resolve({ ...a, rating: 'down' }, 'manual')
           if (correctKind && !rest.some((x) => x.kind === correctKind)) {
             rest.push({ id: ++alertSeq, jid, kind: correctKind, detail: reason?.text?.trim() || 'Marcado por você', msgId: a.msgId, createdAt: Date.now(), source: 'user', rating: null })
           }

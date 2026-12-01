@@ -132,6 +132,22 @@ describe('Copiloto: eventos', () => {
     expect(rated.feedback).toEqual({ verdict: 'down', reason_code: 'exagerado', reason_text: 'nem tanto', correct_kind: null })
   })
 
+  it('v0.13.0: alerta resolvido sozinho (resposta, "não precisa", 7 dias) volta como dismissed, com o mesmo id', () => {
+    ctx.repo.setSetting('copiloto.enabled', '1')
+    const m = ctx.add(ANA, { text: 'estou desanimada', minutesAgo: 30 })
+    ctx.repo.upsertAlert({ jid: ANA, kind: 'desanimo', detail: 'Desanimada.', msgId: m.id })
+    const id = ctx.repo.listAlerts(ANA)[0].id
+    expect((b.alert(id)!.event as AlertEvent).status).toBe('open')
+    // a fila do Copiloto já levou o alerta aberto
+    ctx.repo.copiloto.removeDirty(ctx.repo.copiloto.takeDirty(100).map((d) => d.ref))
+    ctx.add(ANA, { fromMe: true, text: 'Estou aqui com você', minutesAgo: 10 })
+    expect(ctx.repo.resolveAlerts({ jids: [ANA] })).toEqual([{ id, jid: ANA, reason: 'respondido' }])
+    expect(ctx.repo.copiloto.takeDirty(100).map((d) => d.ref)).toContain(`a:${id}`)
+    const ev = b.alert(id)!.event as AlertEvent
+    expect(ev).toMatchObject({ id: `sz1:a:${id}`, kind: 'desanimo', status: 'dismissed' })
+    expect(ev.dismissed_at).not.toBeNull()
+  })
+
   it('Para responder: sem decisão fica na lista; "respondi no grupo" vira replied_in_group; resposta vira replied', () => {
     const m = ctx.add(ANA, { text: 'Tenho uma dúvida sobre o preço' })
     const first = b.replyState(ANA)!.event as ReplyStateEvent

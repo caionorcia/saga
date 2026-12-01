@@ -238,6 +238,13 @@ button.alert-main:hover .alert-detail { text-decoration: underline; }
 .alert-detail { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.35; }
 .alert-main .alert-chip { flex: none; }
 .alert-item .btn-small { flex: none; }
+/* v0.13.0: histórico de alertas resolvidos (fechado por padrão) */
+.alert-history { border-bottom: 1px solid var(--border); padding: 4px 18px; background: var(--panel); }
+.alert-history summary { cursor: pointer; padding: 2px 0; }
+.alert-history ul { list-style: none; margin: 4px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.alert-item.is-resolved .alert-main { opacity: .75; }
+.alert-item.is-resolved .alert-chip { font-size: 12px; padding: 3px 8px 3px 6px; }
+.resolved-label { flex: none; white-space: nowrap; }
 .bubble-highlight { animation: bubble-flash 2.5s ease-out; }
 @keyframes bubble-flash { 0%, 40% { box-shadow: 0 0 0 3px var(--note-strong); } 100% { box-shadow: 0 1px 1px var(--bubble-shadow); } }
 .summary-card { margin: 12px 18px 10px; box-shadow: 0 2px 4px var(--bubble-shadow); background: var(--note-bg); border: 1px solid var(--note-border); border-left: 5px solid var(--note-strong); border-radius: var(--radius); padding: 10px 14px; }

@@ -56,7 +56,9 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
     transcribeAudio: (id) => service.transcribeAudio(String(id)),
     listAlerts: (jid) => service.listAlerts(jid === undefined ? undefined : String(jid)),
     dismissAlert: (jid, kind) => service.dismissAlert(String(jid), kind),
-    rateAlert: (id, verdict, reason) => service.rateAlert(Number(id), verdict, reason),
+    listResolvedAlerts: (jid) => service.listResolvedAlerts(String(jid)),
+    rateAlert: (id, verdict, reason, exact) =>
+      exact === true ? service.rateAlert(Number(id), verdict, reason, true) : service.rateAlert(Number(id), verdict, reason),
     setNeedsReply: (jid, needed, reason) => service.setNeedsReply(String(jid), needed === true, reason),
     confirmNoReply: (jid) => service.confirmNoReply(String(jid)),
     reportMissedAlert: (jid, kind, msgId, text) => service.reportMissedAlert(String(jid), kind, msgId ?? null, text ?? null),

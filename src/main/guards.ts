@@ -260,9 +260,12 @@ const RULES: Record<InvokeMethod, (a: unknown[]) => boolean> = {
   transcribeAudio: (a) => a.length === 1 && nonEmpty(a[0]),
   listAlerts: (a) => a.length <= 1 && (a[0] === undefined || nonEmpty(a[0])),
   dismissAlert: (a) => a.length === 2 && nonEmpty(a[0]) && (ALERT_KINDS as readonly unknown[]).includes(a[1]),
+  listResolvedAlerts: (a) => a.length === 1 && nonEmpty(a[0]),
   rateAlert: (a) =>
     isId(a[0]) &&
-    ((a[1] === 'up' && a.length <= 3 && a[2] === undefined) || (a[1] === 'down' && a.length === 3 && isReason(a[2]))),
+    a.length <= 4 &&
+    (a[3] === undefined || isBool(a[3])) &&
+    ((a[1] === 'up' && a[2] === undefined) || (a[1] === 'down' && a.length >= 3 && isReason(a[2]))),
   reportMissedAlert: (a) =>
     a.length >= 2 && a.length <= 4 && nonEmpty(a[0]) && isAiKind(a[1]) && (a[2] === undefined || a[2] === null || nonEmpty(a[2])) && optText(a[3]),
   setNeedsReply: (a) =>

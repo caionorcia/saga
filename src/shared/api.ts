@@ -2,7 +2,7 @@
  * Contrato entre o processo principal e a interface (`window.saga`).
  * Só tipos e nomes de canais: nada daqui depende do Electron nem do core em tempo de execução.
  */
-import type { AlertRow, AnalysisRow, ContactKind, ContactRow, TranscriptStatus } from '../core/db/repo'
+import type { AlertRow, AnalysisRow, ContactKind, ContactRow, ResolvedAlertRow, TranscriptStatus } from '../core/db/repo'
 import { ALERT_KINDS, type AlertKind } from './triage'
 import type { QueueStats } from '../core/queue/queue'
 import type { ConnState } from '../core/wa/client'
@@ -41,6 +41,8 @@ export const CONTACT_KINDS: ReadonlyArray<ContactKind> = ['all', 'individual', '
 export type Contact = ContactRow
 /** Alerta ativo de uma conversa (ver `docs/.../design.md`, "Fila do dia e alertas"). */
 export type Alert = AlertRow
+/** v0.13.0: alerta resolvido (histórico da conversa), com `dismissedAt` e `resolvedReason` */
+export type ResolvedAlert = ResolvedAlertRow
 export type Analysis = AnalysisRow
 export type SettingsView = Settings
 export type SaveSettingsInput = SettingsPatch
@@ -234,6 +236,8 @@ export interface SagaApi {
   transcribeAudio(id: string): Promise<boolean>
   /** alertas ativos de uma conversa, ou de todas as não escondidas (mais graves primeiro) */
   listAlerts(jid?: string): Promise<Alert[]>
+  /** v0.13.0: os alertas já resolvidos da conversa (últimos 30 dias, mais novos primeiro), com o motivo */
+  listResolvedAlerts(jid: string): Promise<ResolvedAlert[]>
   /** "Resolver": tira o alerta ativo deste tipo; a lista de contatos é avisada (`onContactsChanged`) */
   dismissAlert(jid: string, kind: AlertKind): Promise<void>
   /**
@@ -241,7 +245,7 @@ export interface SagaApi {
    * de ideia atualiza). O 👎 resolve o alerta e, com `reason.correctKind`, cria esse tipo (marcado como do mentor).
    * No "esperando", 👍 = precisa responder mesmo; o 👎 dele é `setNeedsReply(jid, false, motivo)`.
    */
-  rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason): Promise<FeedbackResult>
+  rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason, exact?: boolean): Promise<FeedbackResult>
   /**
    * "Para responder": `false` = "Não precisa responder" (motivo obrigatório; tira da lista e resolve o "esperando");
    * `true` = "Precisa sim" (devolve à lista). Vale até chegar outra mensagem do contato; vira exemplo para a IA.
@@ -408,6 +412,7 @@ export const INVOKE_METHODS = [
   'listMessagesPage',
   'transcribeAudio',
   'listAlerts',
+  'listResolvedAlerts',
   'dismissAlert',
   'rateAlert',
   'reportMissedAlert',

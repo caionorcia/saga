@@ -27,8 +27,6 @@ export const CLASSIFY_AUDIO_WAIT_MS = 30 * 60_000
 const AUDIO_RETRY_MS = 2 * 60_000
 const NETWORK_RETRY_MS = 2 * 60_000
 export const ALERT_DETAIL_MAX = 120
-/** quando o mentor responde, estes alertas se resolvem sozinhos; "desanimo" fica até ser resolvido à mão */
-export const RESOLVED_BY_REPLY: ReadonlyArray<AlertKind> = ['urgente', 'travado', 'reuniao', 'esperando']
 
 export interface ClassifyWindow {
   /** mensagens do contato ainda não olhadas (até 20, dos últimos 7 dias) */
@@ -298,13 +296,15 @@ export async function classifyChat(deps: ClassifyDeps, jid: string, signal?: Abo
   }
   // v0.12.1: a janela só do "Para responder" (mensagens já olhadas ou antigas) nunca gera alerta
   if (replyOnly) alerts = []
-  // o mentor já respondeu depois dessas mensagens: só o desânimo continua valendo
-  if (win.last && mentorSide(win.last)) alerts = alerts.filter((a) => !RESOLVED_BY_REPLY.includes(a.kind))
+  // o mentor (ou a equipe) já respondeu depois dessas mensagens: v0.13.0, nenhum alerta (o desânimo também sai com a resposta)
+  if (win.last && mentorSide(win.last)) alerts = []
   // o mentor já disse 👎 para este tipo nesta mensagem: não volta
   alerts = alerts.filter((a) => !(a.msgId && repo.hasDownFeedback(jid, a.kind, a.msgId)))
   const contextText = windowText({ isGroup: contact.isGroup, prior: win.prior, newMessages: win.newMessages })
   let changed = false
   for (const a of alerts) changed = repo.upsertAlert({ jid, ...a, source: 'ai', contextText, model }) || changed
+  // v0.13.0: alerta de uma mensagem que o mentor (ou a equipe) já respondeu na janela não fica ativo
+  if (alerts.length) changed = repo.resolveAlerts({ jids: [jid] }).length > 0 || changed
   // precisa responder? vale para a última mensagem da conversa, se for do contato (mensagem nova dele recomeça)
   const reply = win.last && !mentorSide(win.last) ? parseNeedsReply(text) : null
   if (reply && win.last) {

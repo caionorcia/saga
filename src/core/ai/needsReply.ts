@@ -247,7 +247,8 @@ function menteeAnsweredByTeam(repo: Repo, jid: string): { msg: MessageRow; conte
  */
 function answeredAlready(repo: Repo, jid: string, needed: boolean, reason: ReplyReason | undefined, alertId: number | null): FeedbackOutcome {
   if (alertId === null) alertId = repo.listAlerts(jid).find((a) => a.kind === 'esperando')?.id ?? null
-  const changed = repo.dismissAlert(jid, 'esperando')
+  const resolved = repo.resolveAlerts({ jids: [jid] }).length > 0
+  const changed = repo.dismissAlert(jid, 'esperando', 'respondido') || resolved
   const target = menteeAnsweredByTeam(repo, jid)
   if (!target) return { changed, note: ANSWERED_NOTE }
   repo.saveReplyFeedback({
@@ -291,7 +292,7 @@ export function setNeedsReply(
     contextText: replyContext(repo, jid)
   })
   let changed = repo.setUserReply(jid, last.id, needed)
-  if (!needed) changed = repo.dismissAlert(jid, 'esperando') || changed
+  if (!needed) changed = repo.dismissAlert(jid, 'esperando', 'nao_precisa') || changed
   return { changed, note: null }
 }
 

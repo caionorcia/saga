@@ -74,11 +74,16 @@ export class FeedbackError extends Error {
  * v0.12.2: a tela pode mostrar um alerta que a varredura ou a IA já resolveu ou trocou: vale o alerta ativo do mesmo
  * tipo na conversa; sem ele, a avaliação é guardada e o mentor é avisado ("já tinha sido resolvido").
  * `changed`: os alertas ativos mudaram.
+ * v0.13.0: `exact` (do histórico de alertas resolvidos da conversa): a avaliação vale para este alerta mesmo, sem trocar
+ * pelo ativo, sem aviso e sem criar o tipo certo (o caso já foi resolvido).
  */
-export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', reason?: RateReason): FeedbackOutcome {
+export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', reason?: RateReason, exact = false): FeedbackOutcome {
   let a = repo.getAlert(alertId)
   if (!a) return { changed: false, note: ALERT_GONE_NOTE }
-  if (a.dismissedAt !== null) {
+  if (a.dismissedAt !== null && exact && a.kind === 'esperando') {
+    throw new FeedbackError('esperando_down', 'o alerta "esperando" resolvido não é avaliado')
+  }
+  if (a.dismissedAt !== null && !exact) {
     const kind = a.kind
     const now = repo.listAlerts(a.jid).find((x) => x.kind === kind && x.id !== alertId)
     if (now) a = repo.getAlert(now.id) ?? a
@@ -89,7 +94,7 @@ export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', r
     return setNeedsReply(repo, a.jid, true, undefined, a.id)
   }
   if (verdict === 'down' && !reason) throw new FeedbackError('no_reason', 'falta o motivo')
-  const stale = a.dismissedAt !== null
+  const stale = a.dismissedAt !== null && !exact
   const correctKind = verdict === 'down' && reason?.code === 'tipo_errado' && reason.correctKind && reason.correctKind !== a.kind ? reason.correctKind : null
   repo.saveFeedback({
     alertId: a.id,
@@ -106,8 +111,8 @@ export function rateAlert(repo: Repo, alertId: number, verdict: 'up' | 'down', r
   })
   const note = stale ? ALERT_RESOLVED_SAVED_NOTE : null
   if (verdict === 'up') return { changed: false, note }
-  let changed = repo.dismissAlertById(a.id)
-  if (correctKind) {
+  let changed = repo.dismissAlertById(a.id, 'manual')
+  if (correctKind && !(exact && a.dismissedAt !== null)) {
     changed =
       repo.upsertAlert({
         jid: a.jid,

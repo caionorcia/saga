@@ -3,8 +3,8 @@ import { EventEmitter } from 'node:events'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import { systemClock, type Clock } from './clock'
-import type { AlertKind, AlertRow, ContactKind, ContactRow, MessageRow, Repo } from './db/repo'
-import { CLASSIFY_MAX_AGE_MS, RESOLVED_BY_REPLY, classifyChat, replyUndecided } from './ai/classify'
+import type { AlertKind, AlertRow, ContactKind, ContactRow, MessageRow, Repo, ResolvedAlertRow, ResolvedReason } from './db/repo'
+import { CLASSIFY_MAX_AGE_MS, classifyChat, replyUndecided } from './ai/classify'
 import { WAIT_RED_MS } from '../shared/triage'
 import type { AlertQuality, RateReason, ReplyReason } from '../shared/feedback'
 import { alertQuality, feedbackCsv, rateAlert, reportMissedAlert } from './ai/alertFeedback'
@@ -195,9 +195,19 @@ const PERSISTED_STOPS: ReadonlySet<ConnState> = new Set(['stopped_restricted', '
 const EMIT_DELAY_MS = 150
 /** de quanto em quanto tempo a regra "esperando" (mais de 48 h sem resposta) é conferida */
 const WAITING_REFRESH_MS = 5 * 60_000
+/** v0.13.0: de quanto em quanto tempo os alertas ativos são conferidos (os 7 dias sem mensagem nova, casos perdidos) */
+const ALERT_SWEEP_MS = 15 * 60_000
 /** os alertas em segundo plano ficam atrás dos áudios na fila */
 const CLASSIFY_PRIORITY = -1
 const WAITING_DETAIL = 'Sem resposta há mais de 2 dias.'
+/** v0.13.0: alertas resolvidos no histórico da conversa (no máximo) */
+const RESOLVED_HISTORY_MAX = 20
+
+/** v0.13.0: por que a espera do "esperando" acabou (a conversa foi respondida, no grupo, ou não precisa de resposta). */
+function waitingEndReason(c: ContactRow): ResolvedReason {
+  if (c.waitingSince === null) return 'respondido'
+  return c.replyDecision?.by === 'group' ? 'grupo' : 'nao_precisa'
+}
 const DEFAULT_STOP_TIMEOUT_MS = 5_000
 /** os envios confirmados passam na frente dos áudios e dos alertas (cada tipo tem o seu ritmo) */
 const SEND_PRIORITY = 20
@@ -346,6 +356,7 @@ export class SagaService extends EventEmitter {
   /** por conversa: horário da mensagem mais nova que pediu classificação (pedidos durante um job em andamento) */
   private classifyWanted = new Map<string, number>()
   private waitingTimer: ReturnType<typeof setInterval> | null = null
+  private alertSweepTimer: ReturnType<typeof setInterval> | null = null
   /** confirmações de envio (tokens de uso único do `prepareSend`) */
   private readonly sendGate: SendGate
   private pendingSendJids = new Set<string>()
@@ -630,9 +641,11 @@ export class SagaService extends EventEmitter {
         return
       }
       try {
-        // o mentor respondeu: os alertas de antes se resolvem (o desânimo fica até o mentor resolver)
+        // v0.13.0: o mentor (ou, num grupo, a equipe) escreveu: os alertas de antes se resolvem, de todos os tipos; o
+        // mentor num grupo também resolve as conversas individuais respondidas nele ("Respondido no grupo")
+        const isGroupMsg = m.jid.endsWith('@g.us')
+        repo.resolveAlerts({ jids: [m.jid], individuals: m.fromMe && isGroupMsg })
         if (m.fromMe) {
-          repo.dismissAlertsUpTo(m.jid, RESOLVED_BY_REPLY, m.ts)
           // um envio de estado desconhecido nessa conversa: a mensagem apareceu?
           this.verifyUnknownSends(m.jid)
         }
@@ -690,6 +703,13 @@ export class SagaService extends EventEmitter {
     // v0.12.1: o "Para responder" que ficou sem decisão (regra nova, chave da Groq colocada depois, mensagem com mais de
     // 7 dias, resposta da IA sem "needsReply"): a regra decide na hora; o resto volta para a IA
     this.sweepReplyBacklog()
+    // v0.13.0: ao abrir (e a primeira vez depois de atualizar), os alertas que já foram respondidos, dispensados ou
+    // ficaram 7 dias sem mensagem nova saem de "Com alerta"; depois, a cada 15 min
+    this.sweepAlerts()
+    if (!this.alertSweepTimer) {
+      this.alertSweepTimer = setInterval(() => this.sweepAlerts(), ALERT_SWEEP_MS)
+      ;(this.alertSweepTimer as { unref?: () => void }).unref?.()
+    }
     for (const l of Object.values(this.limiters)) l.startWarmup()
     // alertas em segundo plano: o primeiro só sai depois de um intervalo inteiro (nada de rajada ao abrir)
     this.limiters.classify.markFinished()
@@ -746,6 +766,8 @@ export class SagaService extends EventEmitter {
       this.emitTimer = null
       if (this.waitingTimer) clearInterval(this.waitingTimer)
       this.waitingTimer = null
+      if (this.alertSweepTimer) clearInterval(this.alertSweepTimer)
+      this.alertSweepTimer = null
       if (this.sendSweepTimer) clearInterval(this.sendSweepTimer)
       this.sendSweepTimer = null
       this.copiloto.stop()
@@ -928,7 +950,32 @@ export class SagaService extends EventEmitter {
 
   /** "Resolver": tira o alerta da lista (fica no histórico; um sinal novo cria outro). */
   async dismissAlert(jid: string, kind: AlertKind): Promise<void> {
-    if (this.repo.dismissAlert(jid, kind)) this.markContacts()
+    if (this.repo.dismissAlert(jid, kind, 'manual')) this.markContacts()
+  }
+
+  /** v0.13.0: o histórico de alertas resolvidos da conversa (últimos 30 dias, mais novos primeiro). */
+  async listResolvedAlerts(jid: string): Promise<ResolvedAlertRow[]> {
+    return this.repo.listResolvedAlerts(jid, recentSince(this.clock.now()), RESOLVED_HISTORY_MAX)
+  }
+
+  /**
+   * v0.13.0: aplica as regras de resolução a todos os alertas ativos (ver `Repo.resolveAlerts`). Ao abrir e a cada 15
+   * min; nunca derruba o app. Devolve quantos saíram.
+   */
+  sweepAlerts(): number {
+    try {
+      const done = this.repo.resolveAlerts()
+      if (done.length) {
+        const by = new Map<string, number>()
+        for (const d of done) by.set(d.reason, (by.get(d.reason) ?? 0) + 1)
+        this.diag('alerts_sweep', [...by].map(([r, n]) => `${r}=${n}`).join(' '))
+        this.markContacts()
+      }
+      return done.length
+    } catch {
+      // banco fechado: tenta de novo na próxima volta
+      return 0
+    }
   }
 
   /**
@@ -957,9 +1004,9 @@ export class SagaService extends EventEmitter {
   /**
    * 👍/👎 num alerta da IA (ver `ai/alertFeedback.ts`). O 👎 resolve o alerta e, com o tipo certo, cria esse.
    */
-  async rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason): Promise<FeedbackResult> {
+  async rateAlert(alertId: number, verdict: 'up' | 'down', reason?: RateReason, exact = false): Promise<FeedbackResult> {
     return this.feedback('alert_feedback', `verdict=${verdict}${reason ? ` reason=${reason.code}` : ''}`, () =>
-      rateAlert(this.repo, alertId, verdict, reason)
+      rateAlert(this.repo, alertId, verdict, reason, exact)
     )
   }
 
@@ -1066,6 +1113,12 @@ export class SagaService extends EventEmitter {
    * não volta na mesma espera. Em grupo, só se alguém mencionou o mentor nessa espera. Conversa que não precisa de
    * resposta (agradecimento, decisão da IA ou do mentor) não tem "esperando". `true` se mudou algo.
    */
+  /** v0.13.0: a espera acabou: as regras dão o motivo certo (equipe, grupo…); senão, o motivo pela lista. */
+  private endWaiting(c: ContactRow): boolean {
+    const done = this.repo.resolveAlerts({ jids: [c.jid] })
+    return this.repo.dismissAlert(c.jid, 'esperando', waitingEndReason(c)) || done.length > 0
+  }
+
   private refreshWaitingAlerts(): boolean {
     const now = this.clock.now()
     let changed = false
@@ -1073,7 +1126,7 @@ export class SagaService extends EventEmitter {
     for (const c of this.repo.listContacts({ includeHidden: true })) {
       const active = c.alerts.includes('esperando')
       if (c.hidden) {
-        if (active && (c.waitingSince === null || !c.needsReply)) changed = this.repo.dismissAlert(c.jid, 'esperando') || changed
+        if (active && (c.waitingSince === null || !c.needsReply)) changed = this.endWaiting(c) || changed
         continue
       }
       const late = c.needsReply && c.waitingSince !== null && now - c.waitingSince > WAIT_RED_MS
@@ -1084,7 +1137,7 @@ export class SagaService extends EventEmitter {
         if (last && last.msgId === msgId) continue
         changed = this.repo.upsertAlert({ jid: c.jid, kind: 'esperando', detail: WAITING_DETAIL, msgId }) || changed
       } else if (active && (c.waitingSince === null || !c.needsReply)) {
-        changed = this.repo.dismissAlert(c.jid, 'esperando') || changed
+        changed = this.endWaiting(c) || changed
       }
     }
     return changed

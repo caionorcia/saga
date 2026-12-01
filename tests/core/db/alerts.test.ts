@@ -86,15 +86,15 @@ describe('Repo: fila do dia e alertas', () => {
       expect(repo.listContacts({ includeHidden: true }).find((x) => x.jid === B)!.alerts).toEqual([])
     })
 
-    it('dismissAlertsUpTo resolve só os tipos pedidos e só alertas de mensagens até o horário', () => {
+    it('resolveAlerts: a resposta do mentor resolve só os alertas de mensagens até ela, todos os tipos', () => {
       repo.insertMessage(msg({ id: 'a1', ts: 100 }))
       repo.insertMessage(msg({ id: 'a2', ts: 500 }))
       repo.upsertAlert({ jid: A, kind: 'urgente', detail: 'u', msgId: 'a1' })
       repo.upsertAlert({ jid: A, kind: 'travado', detail: 't', msgId: 'a2' })
       repo.upsertAlert({ jid: A, kind: 'desanimo', detail: 'd', msgId: 'a1' })
-      const n = repo.dismissAlertsUpTo(A, ['urgente', 'travado', 'reuniao', 'esperando'], 300)
-      expect(n).toBe(1)
-      expect(repo.listAlerts(A).map((a) => a.kind).sort()).toEqual(['desanimo', 'travado'])
+      repo.insertMessage(msg({ id: 'me', ts: 300, fromMe: true }))
+      expect(repo.resolveAlerts({ jids: [A] }).map((r) => r.reason)).toEqual(['respondido', 'respondido'])
+      expect(repo.listAlerts(A).map((a) => a.kind)).toEqual(['travado'])
     })
 
     it('triageCounts: conversas aguardando e conversas com alerta (fora as escondidas)', () => {

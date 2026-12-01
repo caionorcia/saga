@@ -98,7 +98,7 @@ Objetivo: nenhum mentorado fica sem resposta e o mentor age cedo nos sinais.
 - **Alertas:** tabela `alerts(jid, kind, detail, msg_id, created_at, dismissed_at)`, um ativo por conversa e
   tipo. Tipos da IA: `urgente`, `desanimo`, `reuniao`, `travado`. Por regra (sem IA): `esperando`, mais de 48 h
   sem resposta (em grupo, só se alguém mencionou o mentor nessa espera); resolvido à mão, não volta na mesma
-  espera. Resposta do mentor resolve urgente/travado/reunião/esperando; desânimo fica até o mentor resolver.
+  espera. v0.13.0: resposta do mentor ou da equipe (ou no grupo do mentorado), "não precisa responder" ou 7 dias sem mensagem nova do mentorado resolvem qualquer tipo, com o motivo (`alerts.resolved_reason`); os resolvidos ficam no histórico da conversa.
 - **Detecção pela IA, em segundo plano:** job `classify` (um por conversa) na fila única, com limitador próprio
   (20–40 s entre chamadas, 60/h, 400/dia), aquecimento e um intervalo inteiro antes do primeiro job ao abrir
   (sem rajada). Só a **Groq gratuita**, seja qual for o provedor das sugestões; sem chave da Groq, não há

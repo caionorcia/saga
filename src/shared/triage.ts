@@ -24,3 +24,25 @@ export const GROUP_ANSWER_MAX_MEMBERS = 10
 export const WAIT_AMBER_MS = 24 * HOUR
 /** espera a partir da qual o selo fica vermelho e nasce o alerta "esperando" */
 export const WAIT_RED_MS = 48 * HOUR
+
+/**
+ * v0.13.0: por que um alerta saiu de "Com alerta" (fica no histórico da conversa, marcado como resolvido).
+ * 'respondido': o mentor escreveu na conversa depois da mensagem do alerta; 'equipe': alguém da equipe escreveu no grupo
+ * depois dela; 'grupo': conversa individual respondida no grupo do mentorado; 'nao_precisa': a conversa foi marcada "não
+ * precisa responder"; 'expirado': 7 dias sem mensagem nova do mentorado; 'manual': "Resolver" ou 👎 do mentor.
+ */
+export const RESOLVED_REASONS = ['respondido', 'equipe', 'grupo', 'nao_precisa', 'expirado', 'manual'] as const
+export type ResolvedReason = (typeof RESOLVED_REASONS)[number]
+
+/** Alerta ativo sem mensagem nova do mentorado há este tempo (desde a criação) se resolve sozinho ('expirado'). */
+export const ALERT_STALE_MS = 7 * 24 * HOUR
+
+/** O texto curto do "Resolvido (…)" no histórico de alertas da conversa. */
+export const RESOLVED_REASON_LABEL: Record<ResolvedReason, string> = {
+  respondido: 'respondido',
+  equipe: 'equipe respondeu',
+  grupo: 'respondido no grupo',
+  nao_precisa: 'não precisa responder',
+  expirado: 'expirou',
+  manual: 'por você'
+}

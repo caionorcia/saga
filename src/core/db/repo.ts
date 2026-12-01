@@ -1,7 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { systemClock, type Clock } from '../clock'
 import type { NormalizedMessage } from '../types'
-import { ALERT_KINDS, AI_ALERT_KINDS, GROUP_ANSWER_MAX_MEMBERS, alertSeverity, type AlertKind } from '../../shared/triage'
+import {
+  ALERT_KINDS,
+  AI_ALERT_KINDS,
+  ALERT_STALE_MS,
+  GROUP_ANSWER_MAX_MEMBERS,
+  RESOLVED_REASONS,
+  alertSeverity,
+  type AlertKind,
+  type ResolvedReason
+} from '../../shared/triage'
 import type { KbSource } from '../../shared/kb'
 import { KbRepo } from './kbRepo'
 import { SendRepo } from './sendRepo'
@@ -25,7 +34,7 @@ export type TranscriptStatus = 'done' | 'failed' | 'unavailable'
 /** Filtro da lista de conversas: todas, só pessoas ou só grupos. */
 export type ContactKind = 'all' | 'individual' | 'group'
 
-export { ALERT_KINDS, AI_ALERT_KINDS, alertSeverity, type AlertKind }
+export { ALERT_KINDS, AI_ALERT_KINDS, alertSeverity, type AlertKind, type ResolvedReason }
 
 /** De onde veio o alerta: a IA, a regra "esperando" ou o próprio mentor ("Faltou um alerta?", tipo certo do 👎). */
 export type AlertSource = 'ai' | 'rule' | 'user'
@@ -42,6 +51,12 @@ export interface AlertRow {
   source: AlertSource
   /** avaliação do mentor para este alerta (👍 = 'up'), ou null */
   rating: Verdict | null
+}
+
+/** v0.13.0: um alerta já resolvido (histórico da conversa), com quando e por quê (null = resolvido antes da v0.13.0). */
+export interface ResolvedAlertRow extends AlertRow {
+  dismissedAt: number
+  resolvedReason: ResolvedReason | null
 }
 
 /** Uma avaliação de alerta: um exemplo rotulado completo (com a janela de mensagens que a IA viu). */
@@ -1228,10 +1243,31 @@ export class Repo {
     return r ? { ...toAlert(r), dismissedAt: r.dismissed_at ?? null, contextText: r.context_text ?? null, model: r.model ?? null } : null
   }
 
-  /** Resolve um alerta pelo id. `true` se estava ativo. */
-  dismissAlertById(id: number): boolean {
-    const res = this.db.prepare('UPDATE alerts SET dismissed_at = ? WHERE id = ? AND dismissed_at IS NULL').run(this.clock.now(), id)
+  /** Resolve um alerta pelo id (`reason`: por quê; o mentor, por padrão). `true` se estava ativo. */
+  dismissAlertById(id: number, reason: ResolvedReason = 'manual'): boolean {
+    const res = this.db
+      .prepare('UPDATE alerts SET dismissed_at = ?, resolved_reason = ? WHERE id = ? AND dismissed_at IS NULL')
+      .run(this.clock.now(), reason, id)
     return Number(res.changes) > 0
+  }
+
+  /**
+   * v0.13.0: os alertas já resolvidos da conversa (o histórico), mais novos primeiro: os resolvidos desde `since`, até
+   * `limit`.
+   */
+  listResolvedAlerts(jid: string, since: number, limit = 20): ResolvedAlertRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.*, ${RATING_SQL} FROM alerts a
+          WHERE a.jid = ? AND a.dismissed_at IS NOT NULL AND a.dismissed_at >= ?
+          ORDER BY a.dismissed_at DESC, a.id DESC LIMIT ?`
+      )
+      .all(jid, since, limit) as Row[]
+    return rows.map((r) => ({
+      ...toAlert(r),
+      dismissedAt: r.dismissed_at,
+      resolvedReason: (RESOLVED_REASONS as readonly string[]).includes(r.resolved_reason) ? (r.resolved_reason as ResolvedReason) : null
+    }))
   }
 
   // --- avaliação dos alertas ---
@@ -1287,27 +1323,64 @@ export class Repo {
     ).map((r) => ({ kind: r.kind, verdict: r.verdict, n: r.n }))
   }
 
-  /** Resolve (dismiss) o alerta ativo do tipo. `true` se havia um. */
-  dismissAlert(jid: string, kind: AlertKind): boolean {
+  /** Resolve (dismiss) o alerta ativo do tipo (`reason`: por quê; o mentor, por padrão). `true` se havia um. */
+  dismissAlert(jid: string, kind: AlertKind, reason: ResolvedReason = 'manual'): boolean {
     const res = this.db
-      .prepare('UPDATE alerts SET dismissed_at = ? WHERE jid = ? AND kind = ? AND dismissed_at IS NULL')
-      .run(this.clock.now(), jid, kind)
+      .prepare('UPDATE alerts SET dismissed_at = ?, resolved_reason = ? WHERE jid = ? AND kind = ? AND dismissed_at IS NULL')
+      .run(this.clock.now(), reason, jid, kind)
     return Number(res.changes) > 0
   }
 
   /**
-   * Resolve os alertas ativos destes tipos cuja mensagem (ou, sem mensagem, a criação) é até `ts`
-   * (o mentor respondeu depois deles). Devolve quantos.
+   * v0.13.0: o ciclo de vida dos alertas. Um alerta ativo (de qualquer tipo, desânimo incluído) sai de "Com alerta" — fica
+   * no histórico, marcado como resolvido e com o motivo — quando, depois da mensagem que o motivou (no alerta marcado pelo
+   * mentor, depois de ele marcar):
+   * 1. o mentor escreve na conversa ('respondido'); num grupo, alguém da equipe escreve nele ('equipe'); numa conversa
+   *    individual, o mentor escreve no grupo do mentorado do jeito que conta como "Respondido no grupo" ('grupo');
+   * 2. a conversa é marcada "não precisa responder" (pelo mentor, pela regra do agradecimento ou pela IA) para essa
+   *    mensagem ou uma mais nova ('nao_precisa');
+   * 3. passam 7 dias sem mensagem nova do mentorado desde a criação do alerta ('expirado').
+   * `scope`: só os alertas destas conversas (e, com `individuals`, também os de todas as conversas individuais: o mentor
+   * escreveu num grupo); sem `scope`, todos (a varredura). Devolve os alertas resolvidos agora.
    */
-  dismissAlertsUpTo(jid: string, kinds: ReadonlyArray<AlertKind>, ts: number): number {
-    const res = this.db
+  resolveAlerts(scope?: { jids: string[]; individuals?: boolean }): Array<{ id: number; jid: string; reason: ResolvedReason }> {
+    const rows = this.db
       .prepare(
-        `UPDATE alerts SET dismissed_at = ?1
-          WHERE jid = ?2 AND dismissed_at IS NULL AND kind IN (SELECT value FROM json_each(?3))
-            AND COALESCE((SELECT m.ts FROM messages m WHERE m.id = alerts.msg_id), alerts.created_at) <= ?4`
+        `WITH act AS MATERIALIZED (
+           SELECT a.id, a.jid, a.msg_id, a.created_at,
+                  CASE WHEN a.source = 'user' THEN a.created_at
+                       ELSE COALESCE((SELECT m.ts FROM messages m WHERE m.id = a.msg_id), a.created_at) END AS base
+             FROM alerts a
+            WHERE a.dismissed_at IS NULL
+              AND (?1 IS NULL OR a.jid IN (SELECT value FROM json_each(?1)) OR (?2 = 1 AND a.jid NOT LIKE '%@g.us')))
+         SELECT act.id, act.jid,
+                CASE
+                  WHEN EXISTS (SELECT 1 FROM messages me INDEXED BY idx_messages_jid_from_me_ts
+                                WHERE me.jid = act.jid AND me.from_me = 1 AND me.ts >= act.base AND me.id IS NOT act.msg_id)
+                    THEN 'respondido'
+                  WHEN act.jid LIKE '%@g.us' AND EXISTS (
+                         SELECT 1 FROM messages tm WHERE tm.jid = act.jid AND tm.ts >= act.base AND tm.id IS NOT act.msg_id
+                            AND ${TEAM_MSG_SQL('tm')})
+                    THEN 'equipe'
+                  WHEN act.jid NOT LIKE '%@g.us' AND ${GROUP_ANSWER_SQL('act.jid', 'act.base')} IS NOT NULL
+                    THEN 'grupo'
+                  WHEN EXISTS (SELECT 1 FROM reply_checks rc JOIN messages rm ON rm.id = rc.msg_id
+                                WHERE rc.jid = act.jid AND rm.ts >= act.base AND COALESCE(rc.user_needs, rc.app_needs) = 0)
+                    THEN 'nao_precisa'
+                  WHEN ?3 - MAX(act.created_at, COALESCE((SELECT MAX(n.ts) FROM messages n
+                                                            WHERE n.jid = act.jid AND n.from_me = 0 AND n.ts > act.created_at
+                                                              AND NOT ${TEAM_MSG_SQL('n')}), 0)) >= ?4
+                    THEN 'expirado'
+                END AS reason
+           FROM act`
       )
-      .run(this.clock.now(), jid, JSON.stringify(kinds), ts)
-    return Number(res.changes)
+      .all(scope ? JSON.stringify(scope.jids) : null, scope?.individuals ? 1 : 0, this.clock.now(), ALERT_STALE_MS) as Row[]
+    const out: Array<{ id: number; jid: string; reason: ResolvedReason }> = []
+    for (const r of rows) {
+      if (typeof r.reason !== 'string') continue
+      if (this.dismissAlertById(r.id, r.reason as ResolvedReason)) out.push({ id: r.id, jid: r.jid, reason: r.reason as ResolvedReason })
+    }
+    return out
   }
 
   /** Id da mensagem do contato no horário `ts` (a que abriu a espera), ou null. */
@@ -1361,6 +1434,8 @@ export class Repo {
            app_source = excluded.app_source, model = excluded.model, updated_at = excluded.updated_at`
       )
       .run(a.jid, a.msgId, a.needs ? 1 : 0, a.reason, a.source, a.model ?? null, this.clock.now())
+    // v0.13.0: "não precisa responder" resolve os alertas da conversa (todos os tipos)
+    if (!a.needs) this.resolveAlerts({ jids: [a.jid] })
     return true
   }
 
@@ -1379,6 +1454,8 @@ export class Repo {
            msg_id = excluded.msg_id, user_needs = excluded.user_needs, updated_at = excluded.updated_at`
       )
       .run(jid, msgId, needs ? 1 : 0, this.clock.now())
+    // v0.13.0: "não precisa responder" resolve os alertas da conversa (todos os tipos)
+    if (!needs) this.resolveAlerts({ jids: [jid] })
     return true
   }
 

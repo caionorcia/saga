@@ -230,7 +230,7 @@ describe('classifyChat', () => {
     expect(calls).toHaveLength(1)
   })
 
-  it('o mentor já respondeu depois: só "desanimo" fica', async () => {
+  it('v0.13.0: o mentor já respondeu depois: nenhum alerta fica (desânimo também)', async () => {
     reply = JSON.stringify({
       alerts: [
         { kind: 'urgente', detail: 'u', messageId: 1 },
@@ -240,7 +240,22 @@ describe('classifyChat', () => {
     add({ id: 'a1', minutesAgo: 10, text: 'acho que vou desistir, é urgente' })
     add({ id: 'a2', minutesAgo: 5, fromMe: true, text: 'calma' })
     await classifyChat(deps, A)
-    expect(repo.listAlerts(A).map((a) => a.kind)).toEqual(['desanimo'])
+    expect(repo.listAlerts(A)).toEqual([])
+  })
+
+  it('v0.13.0: alerta de uma mensagem que o mentor respondeu no meio da janela já nasce resolvido', async () => {
+    reply = JSON.stringify({
+      alerts: [
+        { kind: 'desanimo', detail: 'Diz que pensa em desistir', messageId: 1 },
+        { kind: 'reuniao', detail: 'Pede uma call', messageId: 2 }
+      ]
+    })
+    add({ id: 'a1', minutesAgo: 10, text: 'acho que vou desistir' })
+    add({ id: 'a2', minutesAgo: 8, fromMe: true, text: 'calma, estou aqui' })
+    add({ id: 'a3', minutesAgo: 5, text: 'podemos marcar uma call?' })
+    await classifyChat(deps, A)
+    expect(repo.listAlerts(A).map((a) => a.kind)).toEqual(['reuniao'])
+    expect(repo.listResolvedAlerts(A, 0).map((a) => [a.kind, a.resolvedReason])).toEqual([['desanimo', 'respondido']])
   })
 
   it('áudio recente ainda sem transcrição: espera (DeferJobError) sem chamar a IA', async () => {
