@@ -113,7 +113,7 @@ describe('migração v28 (banco criado antes da v0.12.4)', () => {
       old.close()
 
       old = openDb(file)
-      expect((old.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(30)
+      expect((old.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(31)
       const left = old.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%OR IGNORE%'").all()
       expect(left).toEqual([])
       const r1 = new Repo(old, new FakeClock(NOW))

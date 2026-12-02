@@ -1112,3 +1112,19 @@ Contrato: Adendo v2 em `2026-11-26-copiloto-integration.md`. O que muda no app:
 - **Depois do envio:** a resposta da pessoa vira `responded` com topou/recusou/incerto e um resumo da IA (sem IA:
   incerto, sem resumo), de novo a cada resposta nova; `end_day` dias sem resposta → `no_reply`. A IA nunca escreve a
   resposta: a conversa continua no "Para responder" de sempre.
+
+## v0.15.0 — campanha com envio automático
+
+- **Decisão do dono (duas chaves):** a campanha sai sem o clique do mentor só quando a equipe a marca `send_mode: "auto"`
+  **e** o mentor ligou "Enviar campanhas automaticamente" (desligada por padrão); só as recebidas depois de ligar. É a
+  exceção, decidida pelo mentor, ao princípio "nada sai sem a confirmação de cada envio" (como os follow-ups
+  automáticos da v0.8.0).
+- **Anti-ban:** o ritmo das campanhas (nunca antes de `send_after`; 1 a cada 5 min no computador todo; 08:00–20:00 em
+  Brasília; depois, dia seguinte às 08:00 + 1..10 min) + **40 automáticas por dia de Brasília** + todas as travas do
+  envio (um por vez, conexão estável, ritmo de 30–90 s, tetos por hora/dia, "digitando…", desconhecido nunca reenviado).
+  Consulta nova ao Copiloto antes de cada envio (nunca no escuro); opção ou integração desligada cancela a fila
+  automática; 24 h de espera depois de vincular de novo.
+- **Freio:** qualquer sinal de excesso de envios ou restrição vindo do WhatsApp (429/rate-overlimit, 463, forbidden,
+  conta restrita, reachout timelock, conexão substituída/desconectada logo depois de um envio automático) ou 2 falhas
+  seguidas pausam TODAS as campanhas automáticas, com aviso no topo e em Configurações, até o mentor clicar em "Liberar".
+

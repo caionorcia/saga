@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CopilotoStatus } from '../../../shared/copiloto'
-import { COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine } from '../../../shared/copiloto'
+import { CAMPAIGN_AUTO, CAMPAIGN_BRAKE_TEXT, COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine } from '../../../shared/copiloto'
 import { formatDay, formatTime } from '../format'
 import { Group, Info } from './SettingsParts'
 import { MentorGroups } from './MentorGroups'
@@ -42,7 +42,7 @@ export function CopilotoSection() {
 
   if (!st) return null
 
-  const save = async (patch: { enabled?: boolean; url?: string; autoFollowups?: boolean; followupTest?: boolean }) => {
+  const save = async (patch: { enabled?: boolean; url?: string; autoFollowups?: boolean; followupTest?: boolean; autoCampaigns?: boolean; releaseCampaignBrake?: true }) => {
     setMsg(null)
     try {
       const r = await window.saga.copilotoSave(patch)
@@ -168,6 +168,24 @@ export function CopilotoSection() {
         </p>
         {st.convosActive > 0 && <p className="help">Follow-ups de conversa em andamento: {st.convosActive}</p>}
         {st.campaigns && <p className="help">{campaignsLine(st.campaigns)}</p>}
+        <label className="check">
+          <input type="checkbox" checked={st.autoCampaigns === true} onChange={(e) => void save({ autoCampaigns: e.target.checked })} />
+          Enviar campanhas automaticamente
+        </label>
+        <p className="help check-help">
+          As campanhas que a equipe marcar como automáticas e chegarem depois de ligar saem sem o “Enviar”: uma a cada 5
+          minutos, das 08:00 às 20:00 (Brasília), até {CAMPAIGN_AUTO.perDay} por dia, e cada uma pode ser cancelada com
+          “Não enviar” na conversa. As outras continuam esperando você. Se o WhatsApp der sinal de excesso de envios, todas
+          param até você liberar.
+        </p>
+        {st.autoCampaigns && st.campaignBrake && (
+          <p className="campaign-brake" role="alert">
+            {CAMPAIGN_BRAKE_TEXT}{' '}
+            <button type="button" className="btn btn-small" onClick={() => void save({ releaseCampaignBrake: true })}>
+              Liberar
+            </button>
+          </p>
+        )}
       </section>
 
       <section className="s-card" aria-labelledby="copiloto-conn-title">

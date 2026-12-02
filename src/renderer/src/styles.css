@@ -712,3 +712,6 @@ select { font: inherit; color: inherit; width: 100%; border: 1px solid var(--bor
 .convo-force { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
 .convo-state { margin: 6px 0 0; }
 .convo-test-banner { margin: 0; padding: 6px 12px; background: var(--warn-bg); color: var(--warn-text); border-bottom: 1px solid var(--note-border); font-size: 13px; font-weight: 600; text-align: center; }
+/* v0.15.0: o freio das campanhas automáticas (barra do topo e Configurações) */
+.campaign-brake { margin: 8px 0 0; padding: 8px 12px; background: var(--error-bg); color: var(--text); border: 1px solid var(--error-border); border-radius: var(--radius); font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.campaign-brake-bar { margin: 0; border-radius: 0; border-width: 0 0 1px; justify-content: center; }

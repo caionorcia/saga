@@ -84,6 +84,7 @@ import type { MembershipCheckResult, MembershipGroupOption, MembershipKey, Membe
 import { FollowupAutoSender } from './copiloto/autoSend'
 import { ConvoEngine, type ConvoDispatch } from './copiloto/convo'
 import { CampaignEngine, campaignWindowAt, inCampaignWindow, type CampaignDispatch } from './copiloto/campaign'
+import { CampaignAutoSender } from './copiloto/campaignAuto'
 import { classifyCampaignReply } from './ai/campaignOutcome'
 import { draftConvoMessage, type ConvoPromptInput } from './ai/convoPrompt'
 import { selectExamples } from './memory/memory'
@@ -126,7 +127,7 @@ const UNHIDDEN_KEY = 'migration.unhidden_jids'
 
 /** O que o serviço usa do cliente do WhatsApp (o real ou um falso nos testes / modo SAGA_FAKE_WA). */
 export interface WaClientLike {
-  on(event: 'qr' | 'status' | 'message' | 'disk' | 'contacts' | 'send' | 'membership' | 'paired' | 'history' | 'participantsAdded', listener: (arg: any) => void): unknown
+  on(event: 'qr' | 'status' | 'message' | 'disk' | 'contacts' | 'send' | 'membership' | 'paired' | 'history' | 'participantsAdded' | 'sendSignal', listener: (arg: any) => void): unknown
   start(): Promise<void>
   stop(): Promise<void>
   manualReconnect(): Promise<void>
@@ -318,6 +319,8 @@ export class SagaService extends EventEmitter {
   readonly convos: ConvoEngine
   /** v0.14.0 (Adendo v2.2): campanhas no privado */
   readonly campaigns: CampaignEngine
+  /** v0.15.0: envio automático das campanhas (as duas chaves), com o freio */
+  readonly autoCampaigns: CampaignAutoSender
   /** desde quando a conexão está aberta (null = fechada): o envio automático só sai com ela estável */
   private connOpenSince: number | null = null
   /** v0.8.1: quando esta execução começou (a consulta dos grupos feita depois disso vale para o reenvio dos grupos) */
@@ -482,9 +485,33 @@ export class SagaService extends EventEmitter {
       changed: () => this.markFollowups(),
       kick: () => {
         if (this.copiloto.enabled()) this.copiloto.kick()
-      }
+      },
+      autoOutcome: (sendId, ok) => this.autoCampaigns.noteOutcome(sendId, ok)
     })
     this.copiloto.setCampaignHandler(this.campaigns)
+
+    this.autoCampaigns = new CampaignAutoSender({
+      repo,
+      clock,
+      rng,
+      active: () => this.campaignAutoActive(),
+      enabledAt: () => this.copiloto.autoCampaignsAt(),
+      ready: () => this.autoReady(),
+      busy: () => this.repo.sends.listByStatus('queued', 'typing', 'sending').length > 0,
+      limiterAt: (now) => this.limiters.wa_send.nextAllowedAt(now),
+      checkCancelled: (id) => this.copiloto.checkCancelled(id),
+      dispatch: (c, text) => this.campaignDispatch(c.jid, c.id, text),
+      slotFor: (id, base) => this.campaigns.slotFor(id, base),
+      cancelSend: (id) => this.cancelSendNow(id),
+      getSetting: (k) => this.repo.getSetting(k),
+      setSetting: (k, v) => this.repo.setSetting(k, v),
+      diag: (k, d) => this.diag(k, d),
+      changed: () => {
+        this.markFollowups()
+        this.markState()
+      }
+    })
+    this.campaigns.autoView = (c) => this.autoCampaigns.view(c)
 
     const lim = (name: LimiterName) => new RateLimiter(LIMITS[name], clock, rng, { repo, key: `limiter:${name}` })
     this.limiters = {
@@ -635,7 +662,21 @@ export class SagaService extends EventEmitter {
       if (s !== 'open') this.connOpenSince = null
       else this.connOpenSince ??= clock.now()
       if (PERSISTED_STOPS.has(s)) repo.setSetting(STOPPED_STATE, s)
+      // v0.15.0: conta restrita, ou conexão substituída/desconectada logo depois de um envio automático de campanha: freio
+      if (this.copiloto.autoCampaigns()) {
+        if (s === 'stopped_restricted') this.autoCampaigns.setBrake('restricted')
+        else if ((s === 'stopped_logged_out' || s === 'stopped_replaced') && this.autoCampaigns.recentlyDispatched(clock.now()))
+          this.autoCampaigns.setBrake(s === 'stopped_logged_out' ? 'logged_out' : 'replaced')
+      }
       this.markState()
+    })
+    // v0.15.0: o WhatsApp sinalizou excesso de envios ou restrição num envio (só o código): pausa as campanhas automáticas
+    this.wa.on('sendSignal', (code: string) => {
+      try {
+        if (this.copiloto.autoCampaigns() && typeof code === 'string') this.autoCampaigns.setBrake(code)
+      } catch {
+        // nunca atrapalha o envio
+      }
     })
     this.wa.on('disk', () => this.markState())
     // v0.8.1: participantes de grupo ou um @lid com telefone novo: o Copiloto confere de novo os grupos
@@ -840,6 +881,7 @@ export class SagaService extends EventEmitter {
       triage: this.repo.triageCounts(),
       sendHours: s.directSend ? this.outsideHours(s.sendSchedule) : null,
       followupTestUntil: this.copiloto.followupTestUntil(),
+      campaignBrake: this.copiloto.autoCampaigns() ? this.copiloto.campaignBrake() : null,
       ...(this.startError ? { startError: this.startError } : {})
     }
   }
@@ -1789,6 +1831,9 @@ export class SagaService extends EventEmitter {
    * integração e o envio direto continuam ligados e o follow-up dele ainda está saindo (não foi cancelado nem apagado).
    */
   private autoSendGuard(s: SendRow): string | null {
+    // v0.15.0: envio automático de campanha (a opção, a integração, o freio e o item conferidos de novo)
+    const camp = this.repo.campaigns.bySendId(s.id)
+    if (camp?.autoSent) return this.autoCampaigns.guard(camp)
     if (!s.auto) return null
     if (!this.autoActive()) return 'envio automático desligado'
     const f = this.repo.followups.bySendId(s.id)
@@ -1840,6 +1885,17 @@ export class SagaService extends EventEmitter {
     } catch (e) {
       fail(e)
     }
+    // v0.15.0: o envio automático das campanhas (depois das confirmadas: as duas dividem o ritmo de 1 a cada 5 min)
+    try {
+      void this.autoCampaigns.tick().catch(fail)
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  /** v0.15.0: "Enviar campanhas automaticamente" ligada, a integração ligada e saudável e o envio direto ligado. */
+  private campaignAutoActive(): boolean {
+    return this.copiloto.healthy() && this.copiloto.autoCampaigns() && this.settings.sendOptions().enabled
   }
 
   /** O rascunho da IA para a conversa (mesma corrente, limitador e teto das sugestões; memória de estilo e base). */
@@ -2260,7 +2316,22 @@ export class SagaService extends EventEmitter {
   }
 
   async copilotoSave(patch: CopilotoPatch): Promise<CopilotoSaveResult> {
+    // v0.15.0: "Liberar" as campanhas automáticas pausadas pelo freio (só isso: nada mais muda)
+    const { releaseCampaignBrake, ...rest } = patch
+    if (releaseCampaignBrake === true) {
+      this.autoCampaigns.releaseBrake()
+      this.markState()
+      if (Object.keys(rest).length === 0) {
+        this.convoTick()
+        return { ok: true, status: this.copiloto.status() }
+      }
+    }
+    patch = rest
     const r = this.copiloto.save(patch)
+    // v0.15.0: a opção das campanhas (ou a integração) desligada: o envio automático que só está na fila não sai
+    if (!this.campaignAutoActive()) this.autoCampaigns.cancelQueued('envio automático das campanhas desligado')
+    else this.convoTick()
+    if (patch.autoCampaigns !== undefined) this.markState()
     if (patch.followupTest !== undefined) this.markState()
     // envio automático desligado (ou a integração): o automático que está na fila não sai
     if (!this.autoActive()) this.expireAutoSends('envio automático desligado')

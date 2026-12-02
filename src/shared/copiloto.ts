@@ -193,6 +193,10 @@ export interface CopilotoStatus {
   convosActive: number
   /** v0.14.0 (Adendo v2.2): campanhas no privado que ainda não saíram e o próximo envio já confirmado */
   campaigns: CampaignQueueStats
+  /** v0.15.0: "Enviar campanhas automaticamente" (padrão: desligado) */
+  autoCampaigns: boolean
+  /** v0.15.0: as campanhas automáticas estão pausadas (o WhatsApp sinalizou excesso de envios); null = não */
+  campaignBrake: CampaignBrake | null
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
 }
@@ -234,6 +238,10 @@ export interface CopilotoPatch {
   url?: string
   /** v0.12.0: "Não enviar este grupo ao Copiloto" (`excluded: false` desfaz) */
   excludeGroup?: { jid: string; excluded: boolean }
+  /** v0.15.0: "Enviar campanhas automaticamente" */
+  autoCampaigns?: boolean
+  /** v0.15.0: "Liberar" as campanhas automáticas pausadas pelo freio (só `true`) */
+  releaseCampaignBrake?: boolean
 }
 
 export type CopilotoSaveResult = { ok: true; status: CopilotoStatus } | { ok: false; message: string }
@@ -625,7 +633,48 @@ export interface CampaignView {
   sendError: string | null
   /** quando vira "sem resposta" (epoch ms), depois de sair */
   noReplyAt: number | null
+  /** v0.15.0: envio automático (as duas chaves ligadas); null = o cartão de confirmação */
+  auto?: CampaignAuto | null
 }
+
+/**
+ * v0.15.0: envio automático das campanhas. Só com as duas chaves: o item veio com `goal.send_mode: "auto"` E a opção
+ * "Enviar campanhas automaticamente" está ligada (recebido depois de ligar). Mesmo ritmo das confirmadas (nunca antes
+ * de `send_after`, 1 a cada 5 min, 08:00–20:00 em Brasília) e mais um teto diário próprio; o freio para tudo quando o
+ * WhatsApp dá sinal de excesso de envios.
+ */
+export const CAMPAIGN_AUTO = {
+  /** envios automáticos de campanha por dia (dia de Brasília); o excedente fica para o dia seguinte */
+  perDay: 40,
+  /** tentativas automáticas de um item que não chegaram a sair (conexão caiu antes etc.); depois, o cartão */
+  maxAttempts: 3,
+  /** falhas seguidas de envios automáticos de campanha que acionam o freio */
+  brakeFailures: 2,
+  /** conexão substituída/desconectada até este tempo depois de um envio automático de campanha: freio */
+  stopAfterSendMs: 15 * 60_000
+} as const
+
+/** Por que uma campanha automática ainda não saiu (a linha de estado na conversa). */
+export type CampaignAutoWait = 'connection' | 'daily_cap' | 'busy' | 'copiloto' | 'brake' | null
+
+/** v0.15.0: o envio automático de uma campanha, como a interface vê. */
+export interface CampaignAuto {
+  /** `scheduled`: espera o horário (`at`) · `sending`: na fila/digitando/enviando */
+  state: 'scheduled' | 'sending'
+  at: number | null
+  wait: CampaignAutoWait
+  /** "Não enviar" ainda dá (esperando ou só na fila) */
+  canCancel: boolean
+}
+
+/** v0.15.0: o freio das campanhas automáticas (só o código curto do sinal; nunca texto, nomes ou números). */
+export interface CampaignBrake {
+  at: number
+  code: string
+}
+
+/** O aviso do freio (barra do topo e Configurações). */
+export const CAMPAIGN_BRAKE_TEXT = 'Campanhas automáticas pausadas: o WhatsApp sinalizou excesso de envios.'
 
 export type CampaignAction = { kind: 'send'; text: string } | { kind: 'decline' } | { kind: 'cancel_send' }
 

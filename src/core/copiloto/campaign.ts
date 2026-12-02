@@ -1,7 +1,8 @@
 /**
  * Campanha no privado (v0.14.0, Adendo v2.2; o dono do Copiloto chama de "v1.5"). A equipe manda uma mensagem pronta
  * para a conversa INDIVIDUAL de um mentorado (ex.: um convite para uma reunião); o mentor confirma (ou edita) e recusa
- * no cartão "Campanha — mensagem pronta". Nada sai sozinho.
+ * no cartão "Campanha — mensagem pronta". v0.15.0: com as duas chaves (`send_mode: "auto"` no item E a opção "Enviar
+ * campanhas automaticamente" ligada), sai sozinha pelo mesmo ritmo, ver `campaignAuto.ts`; senão, nada sai sozinho.
  *
  * - **Conversa.** A individual cujo telefone (as duas formas do 9º dígito, também por @lid com telefone conhecido) bate
  *   com `phone_hashes`. Não achou → `failed` `conversa_nao_encontrada`; achou sem nenhuma mensagem guardada (nem dele
@@ -158,11 +159,15 @@ export interface CampaignEngineDeps {
   changed(): void
   /** há relatório novo: a fila do Copiloto roda */
   kick(): void
+  /** v0.15.0: o resultado de um envio automático (saiu / falhou ou desconhecido), para o freio */
+  autoOutcome?(sendId: number, ok: boolean): void
 }
 
 export class CampaignEngine {
   /** uma classificação por vez */
   private classifying = false
+  /** v0.15.0: o envio automático da campanha para a interface (null = o cartão de confirmação) */
+  autoView: ((c: CampaignRow) => CampaignView['auto']) | null = null
 
   constructor(private readonly deps: CampaignEngineDeps) {}
 
@@ -176,7 +181,7 @@ export class CampaignEngine {
     const el = this.deps.eligible(jid)
     if (!el.ok) return this.failNew(p, jid, el.reason)
     if (!repo.campaigns.insert(p, jid, 'waiting')) return null
-    const mode = p.sendModeRaw === null || p.sendModeRaw === 'confirm' ? '' : ' modo_como_confirmacao'
+    const mode = p.sendModeRaw === null || p.sendModeRaw === 'confirm' ? '' : p.sendModeRaw === 'auto' ? ' modo_auto' : ' modo_como_confirmacao'
     this.deps.diag('copiloto_campaign', `nova${p.sendAfter > this.deps.clock.now() ? ' com_horario' : ''}${mode}`)
     return 'new'
   }
@@ -280,6 +285,7 @@ export class CampaignEngine {
     if (c.sendId === null) return repo.campaigns.patch(c.id, { status: 'waiting', sendError: 'não chegou a enviar', plannedAt: null }, ['sending'])
     const s = repo.sends.get(c.sendId)
     if (!s) return repo.campaigns.patch(c.id, { status: 'waiting', sendId: null, sendError: 'não chegou a enviar', plannedAt: null }, ['sending'])
+    if (c.autoSent && (s.status === 'sent' || s.status === 'unknown' || s.status === 'failed')) this.deps.autoOutcome?.(s.id, s.status === 'sent')
     if (s.status === 'sent') {
       const now = clock.now()
       const echo = findSentEcho(s.msgIds, (id) => repo.getMessage(id))
@@ -292,6 +298,16 @@ export class CampaignEngine {
       return true
     }
     if (s.status === 'unknown' || SEND_ACTIVE.has(s.status)) return false
+    if (c.autoSent) {
+      // v0.15.0: automático que não saiu. Falhou → o cartão (nunca de novo sozinho); não chegou a sair (expirou, foi
+      // cancelado) → volta a esperar, com um horário novo (no máximo 3 tentativas)
+      const failed = s.status === 'failed'
+      return repo.campaigns.patch(
+        c.id,
+        { status: 'waiting', sendId: null, plannedAt: null, autoAt: null, autoSent: false, ...(failed ? { autoOff: true, sendError: s.error ?? 'não chegou a enviar' } : {}) },
+        ['sending']
+      )
+    }
     // a janela fechou no meio do "digitando…" (nada saiu): continua confirmada, para a próxima abertura
     if (s.status === 'expired' && s.error === OUTSIDE_HOURS_REASON) {
       return repo.campaigns.patch(c.id, { status: 'approved', sendId: null, plannedAt: this.slotFor(c.id, clock.now()) }, ['sending'])
@@ -332,7 +348,7 @@ export class CampaignEngine {
       if (!this.deps.ready() || this.deps.busy() || this.deps.limiterAt(now) > now) continue
       const r = this.deps.dispatch(c, c.finalText)
       if (r.ok) {
-        repo.campaigns.patch(c.id, { status: 'sending', sendId: r.sendId, dispatchedAt: now, sendError: null }, ['approved'])
+        repo.campaigns.patch(c.id, { status: 'sending', sendId: r.sendId, dispatchedAt: now, sendError: null, autoSent: false }, ['approved'])
         sent = true
       } else if (r.code === 'outside_hours') {
         // a janela fechou entre a conferência e a confirmação: a próxima abertura, na fila das outras
@@ -346,8 +362,8 @@ export class CampaignEngine {
     if (changed) this.deps.changed()
   }
 
-  /** O próximo horário livre na fila das campanhas, a partir de `base`. */
-  private slotFor(id: string, base: number): number {
+  /** O próximo horário livre na fila das campanhas (confirmadas e automáticas), a partir de `base`. */
+  slotFor(id: string, base: number): number {
     const { repo, rng } = this.deps
     const refs = [repo.campaigns.lastPlannedAt(id), repo.campaigns.lastDispatchAt()].filter((x): x is number => x !== null)
     return nextCampaignSlot(base, refs.length ? Math.max(...refs) : null, rng)
@@ -459,7 +475,8 @@ export class CampaignEngine {
       summary: c.summary,
       reason: c.reason,
       sendError: c.status === 'waiting' ? c.sendError : null,
-      noReplyAt: c.status === 'sent' && c.sentAt !== null ? c.sentAt + endDaysOf(c) * DAY : null
+      noReplyAt: c.status === 'sent' && c.sentAt !== null ? c.sentAt + endDaysOf(c) * DAY : null,
+      auto: this.autoView?.(c) ?? null
     }
   }
 

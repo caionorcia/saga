@@ -9,6 +9,7 @@ import { StatusBar } from './components/StatusBar'
 import { Suggestions, type DraftStore } from './components/Suggestions'
 import { ColumnDivider, useColumnWidths } from './columns'
 import { connAlert } from './format'
+import { CAMPAIGN_BRAKE_TEXT } from '../../shared/copiloto'
 
 export function App() {
   const [state, setState] = useState<AppState | null>(null)
@@ -70,6 +71,7 @@ export function App() {
           sozinho às {new Date(state.followupTestUntil).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.
         </p>
       )}
+      {state.campaignBrake && <CampaignBrakeBar />}
       <RelinkPanel state={state} />
       {/* a tela de conversas continua montada (escondida) para não perder rascunhos nem a posição */}
       <Main
@@ -81,6 +83,30 @@ export function App() {
       />
       {settingsOpen && <Settings focus={settingsFocus} />}
     </div>
+  )
+}
+
+/** v0.15.0: o freio das campanhas automáticas, na barra do topo; "Liberar" volta a enviar (com as mesmas regras). */
+function CampaignBrakeBar() {
+  const [busy, setBusy] = useState(false)
+  return (
+    <p className="campaign-brake campaign-brake-bar" role="alert">
+      {CAMPAIGN_BRAKE_TEXT}{' '}
+      <button
+        type="button"
+        className="btn btn-small"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          void window.saga
+            .copilotoSave({ releaseCampaignBrake: true })
+            .catch(() => {})
+            .finally(() => setBusy(false))
+        }}
+      >
+        Liberar
+      </button>
+    </p>
   )
 }
 

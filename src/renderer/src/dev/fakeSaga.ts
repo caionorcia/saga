@@ -106,8 +106,12 @@ export interface FakeOptions {
    * `needs` = o mentorado respondeu pedindo algo que só o mentor decide ("Precisa de você"); padrão: nenhum
    */
   convo?: 'draft' | 'needs'
-  /** v0.14.0: uma campanha no privado esperando o "Enviar" na primeira conversa individual; padrão: nenhuma */
-  campaign?: boolean
+  /**
+   * v0.14.0: uma campanha no privado esperando o "Enviar" na primeira conversa individual; padrão: nenhuma. v0.15.0:
+   * `auto` = com o envio automático das campanhas ligado (a linha "envio automático às HH:MM"); `brake` = além disso,
+   * pausadas pelo freio (aviso na barra e em Configurações)
+   */
+  campaign?: boolean | 'auto' | 'brake'
   /** v0.11.0: Copiloto ligado com três grupos da mentoria escolhidos e o resultado da conferência de hoje; padrão: nenhum */
   membership?: boolean
   /** v0.12.0: Copiloto ligado com um grupo tirado do Copiloto à mão; padrão: nenhum */
@@ -351,10 +355,25 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
           summary: null,
           reason: null,
           sendError: null,
-          noReplyAt: null
+          noReplyAt: null,
+          auto: null
         }
       ]
     : []
+  /** v0.15.0: o horário de exemplo do envio automático da campanha (as próximas 14:35: hoje, ou amanhã se já passou) */
+  const campaignAutoAt = (() => {
+    const d = new Date(now)
+    const today = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 14, 35).getTime()
+    return today > now ? today : new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 14, 35).getTime()
+  })()
+  const applyCampaignAuto = () => {
+    for (const c of campaigns) {
+      c.auto =
+        copiloto.autoCampaigns && copiloto.enabled && opts.campaign !== true && c.status === 'waiting'
+          ? { state: 'scheduled', at: campaignAutoAt, wait: copiloto.campaignBrake ? 'brake' : null, canCancel: true }
+          : null
+    }
+  }
   /** v0.10.0: follow-up de conversa de exemplo (textos fictícios; o link é de exemplo) */
   const convos: ConvoView[] = []
   if (opts.convo) {
@@ -608,6 +627,8 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     excludedGroups: [],
     chats: 0,
     autoFollowups: false,
+    autoCampaigns: false,
+    campaignBrake: null,
     groupRepair: null,
     groupRepairPending: false,
     senderRepair: null,
@@ -654,8 +675,14 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
   }
   if (opts.convo) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, convosActive: 1 })
   if (opts.campaign) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, campaigns: { queued: 1, nextAt: null } })
+  if (opts.campaign === 'auto' || opts.campaign === 'brake') copiloto.autoCampaigns = true
+  if (opts.campaign === 'brake') {
+    copiloto.campaignBrake = { at: now - 20 * 60_000, code: 'rate_limit' }
+    state.campaignBrake = copiloto.campaignBrake
+  }
   if (opts.autoFollowups) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, autoFollowups: true })
   applyAuto()
+  applyCampaignAuto()
 
   const api: SagaApi = {
     get initialTheme() {
@@ -1113,6 +1140,12 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         Object.assign(copiloto, { enabled: true, rosterSize: 24, rosterAt: now, chats: 5, pending: 37, lastSentAt: now - 60_000 })
       } else if (patch.enabled === false) Object.assign(copiloto, { enabled: false, pending: 0, chats: 0, lastError: null, lastErrorAt: null })
       if (patch.autoFollowups !== undefined) copiloto.autoFollowups = patch.autoFollowups
+      if (patch.autoCampaigns !== undefined) copiloto.autoCampaigns = patch.autoCampaigns
+      if (patch.releaseCampaignBrake) {
+        copiloto.campaignBrake = null
+        state.campaignBrake = null
+        emitState()
+      }
       if (patch.excludeGroup) {
         const { jid, excluded } = patch.excludeGroup
         copiloto.excludedGroups = copiloto.excludedGroups.filter((g) => g.jid !== jid)
@@ -1120,6 +1153,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       }
       if (patch.followupTest !== undefined) copiloto.followupTestUntil = patch.followupTest ? Date.now() + CONVO_TEST.durationMs : null
       applyAuto()
+      applyCampaignAuto()
       notifyFollowups()
       return { ok: true, status: { ...copiloto } }
     },
@@ -1190,7 +1224,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         Object.assign(c, { status: 'waiting', plannedAt: null })
         copiloto.campaigns = { queued: 1, nextAt: null }
       } else if (a.kind === 'decline') {
-        Object.assign(c, { status: 'declined', reason: 'recusado_pelo_mentor', plannedAt: null })
+        Object.assign(c, { status: 'declined', reason: 'recusado_pelo_mentor', plannedAt: null, auto: null })
         copiloto.campaigns = { queued: 0, nextAt: null }
       } else return { ok: false, message: 'Esta campanha já foi enviada ou encerrada.' }
       notifyFollowups()
@@ -1281,6 +1315,7 @@ declare global {
  * `?auto=1` (v0.8.0) liga o envio automático dos follow-ups do Copiloto (o da conversa individual aparece agendado).
  * `?old=1` (v0.9.0) põe histórico antigo (com um áudio para "Transcrever") e o Copiloto ligado com pesquisas.
  * `?campaign=1` (v0.14.0) põe uma campanha no privado esperando o "Enviar" na primeira conversa individual.
+ * `?campaign=auto` (v0.15.0) a mesma campanha com o envio automático ligado; `?campaign=brake`, pausada pelo freio.
  * `?convo=draft|needs` (v0.10.0) põe um follow-up de sumido no grupo de exemplo (rascunho da tentativa 2, ou "Precisa de você").
  */
 export async function installFakeSaga(): Promise<void> {
@@ -1299,7 +1334,7 @@ export async function installFakeSaga(): Promise<void> {
   if (patch.conn === 'waiting_retry' && patch.retryAt === undefined) patch.retryAt = Date.now() + 2 * 60_000
   const t = params.get('theme')
   const theme = t === 'light' || t === 'dark' || t === 'system' ? t : undefined
-  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', campaign: params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
+  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', campaign: params.get('campaign') === 'auto' || params.get('campaign') === 'brake' ? (params.get('campaign') as 'auto' | 'brake') : params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
   window.saga = ctl.api
   window.__sagaFake = ctl
 }

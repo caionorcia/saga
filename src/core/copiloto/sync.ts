@@ -27,7 +27,7 @@ import {
   type CopilotoStatus,
   type CopilotoTestResult
 } from '../../shared/copiloto'
-import { CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, emptySenderSources, senderSourcesLine, type FollowupStatus, type SenderSources } from '../../shared/copiloto'
+import { CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, emptySenderSources, senderSourcesLine, type CampaignBrake, type FollowupStatus, type SenderSources } from '../../shared/copiloto'
 import { isLidJid, personJid, resolvePnJid } from '../wa/jid'
 import { SEND_ACTIVE } from '../../shared/send'
 import { findSentEcho } from '../send/logic'
@@ -38,6 +38,7 @@ import { generateCode, isMenteePhone, isRosterHash, isTeamPhone, messageEventId,
 import { mayHaveOlder, runView, localDayStart as localDay } from '../wa/groupHistory'
 import { COPILOTO_SEARCH_LIMITS, parseSearchPending, runCopilotoSearch } from './search'
 import { GroupMembership } from './membership'
+import { CAMPAIGN_AUTO_KEYS } from './campaignAuto'
 import type { SendSchedule } from '../../shared/sendHours'
 
 export const COPILOTO_LIMITS = {
@@ -84,6 +85,9 @@ export const COPILOTO_KEYS = {
   autoFollowupsAt: 'copiloto.autoFollowupsAt',
   /** falhas seguidas da conferência antes do envio automático e até quando todos esperam (espera crescente) */
   autoPollFailures: 'copiloto.autoPollFailures',
+  /** v0.15.0: "Enviar campanhas automaticamente" ('1' = ligado; padrão desligado) e quando foi ligada (epoch ms) */
+  autoCampaigns: 'copiloto.autoCampaigns',
+  autoCampaignsAt: 'copiloto.autoCampaignsAt',
   autoPollUntil: 'copiloto.autoPollUntil',
   /** v0.8.1: o reenvio do histórico dos grupos já rodou uma vez neste computador ('1') */
   groupRepairDone: 'copiloto.groupRepairV081',
@@ -325,6 +329,21 @@ export class CopilotoSync {
     return Math.max(Number.isFinite(v) ? v : Infinity, Number.isFinite(hold) ? hold : -Infinity)
   }
 
+  /** v0.15.0: a opção "Enviar campanhas automaticamente" (desligada por padrão). */
+  autoCampaigns(): boolean {
+    return this.repo.getSetting(K.autoCampaigns) === '1'
+  }
+
+  /**
+   * v0.15.0: só as campanhas recebidas a partir daqui saem sozinhas: quando a opção foi ligada e, depois de vincular de
+   * novo (ou de um histórico importado), o fim da espera de 24 h (a mesma dos follow-ups automáticos).
+   */
+  autoCampaignsAt(): number {
+    const v = Number(this.repo.getSetting(K.autoCampaignsAt) ?? NaN)
+    const hold = Number(this.repo.getSetting(K.autoHoldUntil) ?? NaN)
+    return Math.max(Number.isFinite(v) ? v : Infinity, Number.isFinite(hold) ? hold : -Infinity)
+  }
+
   /**
    * v0.8.3: um histórico foi importado (vínculo novo por QR ou busca no celular): os follow-ups recebidos até
    * `historyHoldMs` daqui ficam para a confirmação do mentor. Só estende, nunca encurta.
@@ -345,7 +364,7 @@ export class CopilotoSync {
     const cur = Number(this.repo.getSetting(K.autoHoldUntil) ?? 0) || 0
     if (until <= cur) return
     this.repo.setSetting(K.autoHoldUntil, String(until))
-    if (cur < this.deps.clock.now()) this.repo.logEvent('copiloto_auto', 'histórico importado: os follow-ups das próximas 24 h ficam para a sua confirmação')
+    if (cur < this.deps.clock.now()) this.repo.logEvent('copiloto_auto', 'histórico importado: os follow-ups e as campanhas das próximas 24 h ficam para a sua confirmação')
     this.deps.onFollowups?.()
   }
 
@@ -459,7 +478,19 @@ export class CopilotoSync {
       followupTestUntil: this.followupTestUntil(),
       convosActive: this.repo.convos.activeCount(),
       campaigns: this.repo.campaigns.queueStats(),
+      autoCampaigns: this.autoCampaigns(),
+      campaignBrake: this.campaignBrake(),
       membership: this.membership.view()
+    }
+  }
+
+  /** v0.15.0: o freio das campanhas automáticas (gravado pelo envio automático das campanhas). */
+  campaignBrake(): CampaignBrake | null {
+    try {
+      const b = JSON.parse(this.repo.getSetting(CAMPAIGN_AUTO_KEYS.brake) || 'null') as CampaignBrake | null
+      return b && typeof b.at === 'number' && typeof b.code === 'string' ? { at: b.at, code: b.code } : null
+    } catch {
+      return null
     }
   }
 
@@ -576,6 +607,19 @@ export class CopilotoSync {
         this.repo.followups.clearAutoSchedule()
       }
       this.repo.logEvent('copiloto_auto', patch.autoFollowups ? 'envio automático dos follow-ups ligado' : 'envio automático dos follow-ups desligado')
+      this.deps.onFollowups?.()
+    }
+    if (patch.autoCampaigns !== undefined && patch.autoCampaigns !== this.autoCampaigns()) {
+      if (patch.autoCampaigns) {
+        this.repo.setSetting(K.autoCampaigns, '1')
+        // as campanhas que já estavam aqui (mostradas como cartão) continuam esperando o mentor
+        this.repo.setSetting(K.autoCampaignsAt, String(this.deps.clock.now()))
+      } else {
+        this.repo.setSetting(K.autoCampaigns, '0')
+        // ligada de novo, escolhe outros horários (com as mesmas regras)
+        this.repo.campaigns.clearAutoSchedule()
+      }
+      this.repo.logEvent('copiloto_auto', patch.autoCampaigns ? 'envio automático das campanhas ligado' : 'envio automático das campanhas desligado')
       this.deps.onFollowups?.()
     }
     if (patch.url !== undefined) {

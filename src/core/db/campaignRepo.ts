@@ -30,6 +30,15 @@ export interface CampaignRow {
   outcome: CampaignOutcome | null
   summary: string | null
   updatedAt: number
+  /** v0.15.0: o `send_mode` como veio (null nas de antes) */
+  sendMode: string | null
+  /** v0.15.0: quando o envio automático sai (epoch ms) */
+  autoAt: number | null
+  /** v0.15.0: o automático acabou para este item (volta ao cartão) */
+  autoOff: boolean
+  autoAttempts: number
+  /** v0.15.0: o envio atual foi posto na fila pelo envio automático */
+  autoSent: boolean
 }
 
 function toRow(r: Row): CampaignRow {
@@ -56,11 +65,16 @@ function toRow(r: Row): CampaignRow {
     handledTs: r.handled_ts ?? 0,
     outcome: r.outcome ?? null,
     summary: r.summary ?? null,
-    updatedAt: r.updated_at
+    updatedAt: r.updated_at,
+    sendMode: r.send_mode ?? null,
+    autoAt: r.auto_at ?? null,
+    autoOff: r.auto_off === 1,
+    autoAttempts: r.auto_attempts ?? 0,
+    autoSent: r.auto_sent === 1
   }
 }
 
-export type CampaignPatch = Partial<Pick<CampaignRow, 'jid' | 'status' | 'reason' | 'finalText' | 'plannedAt' | 'dispatchedAt' | 'sendId' | 'sendError' | 'sentAt' | 'repliedAt' | 'handledTs' | 'outcome' | 'summary'>>
+export type CampaignPatch = Partial<Pick<CampaignRow, 'jid' | 'status' | 'reason' | 'finalText' | 'plannedAt' | 'dispatchedAt' | 'sendId' | 'sendError' | 'sentAt' | 'repliedAt' | 'handledTs' | 'outcome' | 'summary' | 'autoAt' | 'autoOff' | 'autoAttempts' | 'autoSent'>>
 
 const COLUMN: Record<keyof CampaignPatch, string> = {
   jid: 'jid',
@@ -75,7 +89,11 @@ const COLUMN: Record<keyof CampaignPatch, string> = {
   repliedAt: 'replied_at',
   handledTs: 'handled_ts',
   outcome: 'outcome',
-  summary: 'summary'
+  summary: 'summary',
+  autoAt: 'auto_at',
+  autoOff: 'auto_off',
+  autoAttempts: 'auto_attempts',
+  autoSent: 'auto_sent'
 }
 
 /**
@@ -93,10 +111,10 @@ export class CampaignRepo {
     const now = this.clock.now()
     const res = this.db
       .prepare(
-        `INSERT OR IGNORE INTO copiloto_campaigns(id, target_json, author, created_at, received_at, jid, text, send_after, end_day, guidelines, status, reason, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO copiloto_campaigns(id, target_json, author, created_at, received_at, jid, text, send_after, end_day, guidelines, status, reason, updated_at, send_mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(c.id, JSON.stringify(c.target), c.author, c.createdAt, now, jid, c.text, c.sendAfter, c.endDay, c.guidelines, status, reason, now)
+      .run(c.id, JSON.stringify(c.target), c.author, c.createdAt, now, jid, c.text, c.sendAfter, c.endDay, c.guidelines, status, reason, now, c.sendModeRaw)
     return Number(res.changes) > 0
   }
 
@@ -156,10 +174,37 @@ export class CampaignRepo {
     return typeof r.t === 'number' ? r.t : null
   }
 
-  /** O horário mais tarde já reservado por uma campanha confirmada (menos `exceptId`); null = nenhum. */
-  lastPlannedAt(exceptId: string | null = null): number | null {
-    const r = this.db.prepare("SELECT MAX(planned_at) AS t FROM copiloto_campaigns WHERE status = 'approved' AND id <> ?").get(exceptId ?? '') as Row
+  /** v0.15.0: o último envio AUTOMÁTICO de campanha posto na fila; null = nenhum. */
+  lastAutoDispatchAt(): number | null {
+    const r = this.db.prepare('SELECT MAX(dispatched_at) AS t FROM copiloto_campaigns WHERE auto_sent = 1').get() as Row
     return typeof r.t === 'number' ? r.t : null
+  }
+
+  /**
+   * O horário mais tarde já reservado por uma campanha confirmada ou (v0.15.0) por um envio automático agendado (menos
+   * `exceptId`); null = nenhum.
+   */
+  lastPlannedAt(exceptId: string | null = null): number | null {
+    const r = this.db
+      .prepare(
+        `SELECT MAX(t) AS t FROM (
+           SELECT planned_at AS t FROM copiloto_campaigns WHERE status = 'approved' AND id <> ?1
+           UNION ALL SELECT auto_at AS t FROM copiloto_campaigns WHERE status = 'waiting' AND auto_off = 0 AND auto_at IS NOT NULL AND id <> ?1)`
+      )
+      .get(exceptId ?? '') as Row
+    return typeof r.t === 'number' ? r.t : null
+  }
+
+  /** v0.15.0: a opção desligada (ou o freio): os horários automáticos escolhidos são esquecidos (ligada de novo, refaz). */
+  clearAutoSchedule(): void {
+    this.db.prepare("UPDATE copiloto_campaigns SET auto_at = NULL WHERE status = 'waiting' AND auto_at IS NOT NULL").run()
+  }
+
+  /** v0.15.0: as campanhas saindo por envio automático (para cancelar o que só está na fila). */
+  listAutoSending(): Array<CampaignRow & { jid: string }> {
+    return (this.db.prepare("SELECT * FROM copiloto_campaigns WHERE status = 'sending' AND auto_sent = 1 AND jid IS NOT NULL").all() as Row[]).map(
+      (r) => toRow(r) as CampaignRow & { jid: string }
+    )
   }
 
   /** A campanha que leva este envio (pelo `send_id`), ou null. */
@@ -175,7 +220,7 @@ export class CampaignRepo {
     for (const [k, v] of Object.entries(p) as Array<[keyof CampaignPatch, unknown]>) {
       if (v === undefined) continue
       set.push(`${COLUMN[k]} = ?`)
-      args.push(v === null ? null : (v as string | number))
+      args.push(v === null ? null : typeof v === 'boolean' ? (v ? 1 : 0) : (v as string | number))
     }
     const where = from ? ' AND status IN (SELECT value FROM json_each(?))' : ''
     const res = this.db.prepare(`UPDATE copiloto_campaigns SET ${set.join(', ')} WHERE id = ?${where}`).run(...args, id, ...(from ? [JSON.stringify(from)] : []))

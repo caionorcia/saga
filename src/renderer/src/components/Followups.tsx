@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SagaApi, SendView } from '../../../shared/api'
 import {
+  CAMPAIGN_AUTO,
   CAMPAIGN_LIMITS,
   CONVO_FINAL,
   CONVO_LIMITS,
@@ -10,6 +11,7 @@ import {
   campaignOutcomeText,
   followupReasonText,
   type CampaignAction,
+  type CampaignAuto,
   type CampaignView,
   type ConvoAction,
   type ConvoView,
@@ -612,7 +614,58 @@ export function campaignStatusText(c: CampaignView, now = Date.now()): string {
   }
 }
 
+/** v0.15.0: a linha do envio automático da campanha ("envio automático às HH:MM"). */
+export function campaignAutoText(auto: CampaignAuto, now = Date.now()): string {
+  if (auto.state === 'sending') return 'enviando…'
+  if (auto.wait === 'brake') return 'envio automático pausado (o WhatsApp sinalizou excesso de envios)'
+  if (auto.wait === 'connection') return 'envio automático assim que o WhatsApp estiver conectado'
+  if (auto.wait === 'copiloto') return 'envio automático quando o Copiloto responder de novo'
+  if (auto.wait === 'daily_cap') return `envio automático amanhã (limite de ${CAMPAIGN_AUTO.perDay} por dia)`
+  if (auto.at !== null && auto.at > now) return `envio automático ${autoWhen(auto.at, now)}`
+  return 'envio automático em instantes'
+}
+
+/** v0.15.0: a campanha sai sozinha: só uma linha de estado na conversa e "Não enviar" (vai ao Copiloto como recusada). */
+function AutoCampaignLine({ campaign: c, auto }: { campaign: CampaignView; auto: CampaignAuto }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const cancel = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await window.saga.campaignAction(c.id, { kind: 'decline' })
+      if (!r.ok) setError(r.message)
+    } catch {
+      setError('Não foi possível cancelar. Tente de novo.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="fu-auto small campaign-line" role="status" aria-label="Campanha" title={`${followupByline(c)}: ${c.text}`}>
+      <span>
+        📣 Campanha: <strong>{campaignAutoText(auto)}</strong>
+      </span>
+      {auto.canCancel && (
+        <button type="button" className="btn btn-small" disabled={busy} onClick={() => void cancel()}>
+          Não enviar
+        </button>
+      )}
+      {error && (
+        <span className="field-error" role="alert">
+          {error}
+        </span>
+      )}
+    </div>
+  )
+}
+
 function CampaignCard({ campaign: c }: { campaign: CampaignView }) {
+  if (c.auto) return <AutoCampaignLine campaign={c} auto={c.auto} />
+  return <ManualCampaignCard campaign={c} />
+}
+
+function ManualCampaignCard({ campaign: c }: { campaign: CampaignView }) {
   const [text, setText] = useState(c.finalText ?? c.text)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

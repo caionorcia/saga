@@ -53,6 +53,11 @@ describe('IPC do Copiloto: argumentos', () => {
     bad('copilotoSave', { url: 'x'.repeat(301) })
     bad('copilotoSave', { code: 'segredo' })
     bad('copilotoSave', { enabled: true }, 'extra')
+    // v0.15.0: a opção das campanhas automáticas (sim/não) e o "Liberar" do freio (só true)
+    ok('copilotoSave', { autoCampaigns: true })
+    ok('copilotoSave', { releaseCampaignBrake: true })
+    bad('copilotoSave', { autoCampaigns: 'sim' })
+    bad('copilotoSave', { releaseCampaignBrake: false })
   })
 })
 

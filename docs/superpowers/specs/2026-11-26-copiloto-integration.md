@@ -751,3 +751,27 @@ Item novo na fila v2:
 - Tela: linha da campanha na conversa (pendente até / na fila, sai às / enviando / enviada / respondeu com o resultado /
   sem resposta) e, em Configurações › Copiloto da Saga, "Campanhas: N na fila, próximo envio às HH:MM". Registro: só
   contagens e estados.
+
+## Implementação no SagaZap (v0.15.0) — campanha com envio automático
+- **Duas chaves:** a campanha sai sozinha só com `goal.send_mode: "auto"` no item **e** a opção "Enviar campanhas
+  automaticamente" (Configurações › Copiloto da Saga, desligada por padrão) ligada; só as recebidas depois de ligar (as
+  já mostradas continuam como cartão). Qualquer outro `send_mode`, ou a opção desligada: o cartão de confirmação. O
+  `send_mode` fica guardado (`copiloto_campaigns.send_mode`, schema v31).
+- **Ritmo:** o mesmo das confirmadas (nunca antes de `send_after`; 1 envio de campanha a cada 5 min no computador todo,
+  somando confirmadas e automáticas; só 08:00–20:00 em Brasília; depois, o dia seguinte às 08:00 + 1..10 min). Horário
+  escolhido uma vez e gravado (`auto_at`). Teto próprio: **40 automáticas por dia de Brasília** (contadas no banco); o
+  excedente vai para o dia seguinte. As confirmadas continuam nos tetos de sempre do WhatsApp.
+- **Conferência antes de cada envio:** uma consulta nova do `followups_pending` antes de pôr na fila (sem gastar vaga do
+  limitador); `stopped`/`cancelled_ids` → não sai; sem resposta válida → nada sai e todas esperam 5 → 10 → 20 → 30 min.
+  A opção, a integração, o freio e o item são conferidos de novo antes do "digitando…" e logo antes de enviar. Desligar
+  a opção ou a integração cancela na hora o envio automático que está só na fila (volta a cartão). Depois de vincular
+  de novo por QR (ou de um histórico importado), as recebidas nas 24 h seguintes ficam para a confirmação.
+- **Relatórios:** os mesmos (`sent` com `final_text` = o texto que veio; "Não enviar" na linha = `declined`
+  `recusado_pelo_mentor`; `responded`/`no_reply` como antes). Desconhecido nunca é reenviado; falha → o cartão.
+- **Freio:** sinal do WhatsApp num envio (erro com 429/`rate-overlimit`, 463, 403/`forbidden`, "account restricted",
+  401/440 no envio; recibo de erro `messages.update` `ERROR` com `463`/`429` de uma mensagem enviada pelo app;
+  `reachoutTimeLock.isActive`; conexão `stopped_restricted`, ou `stopped_logged_out`/`stopped_replaced` até 15 min
+  depois de um envio automático) ou 2 falhas seguidas de envios automáticos de campanha → todas as campanhas
+  automáticas pausadas (o que está só na fila é cancelado) até "Liberar" (barra do topo e Configurações). Registro: só
+  o código e as contagens.
+

@@ -21,7 +21,7 @@ import type {
 import type { PrepareSendInput, PrepareSendResult, SendAvulsaInput, SendKind, SendOptions, SendPreview, SendReplyInput, SendReplyResult, SendStatus, SendView } from './send'
 import type { SendHoursInfo, SendSchedule } from './sendHours'
 import type { MembershipCheckResult, MembershipGroupOption, MembershipKey, MembershipView } from './membership'
-import type { CopilotoCodeResult, CopilotoPatch, CopilotoRepairResult, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView, CampaignAction, CampaignActionResult, CampaignView } from './copiloto'
+import type { CopilotoCodeResult, CopilotoPatch, CopilotoRepairResult, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView, CampaignAction, CampaignActionResult, CampaignView, CampaignBrake } from './copiloto'
 import type { AlertQuality, ExportFeedbackOptions, ExportFeedbackResult, RateReason, ReplyDecision, ReplyReason } from './feedback'
 
 export type { ConnState, QueueStats, Provider, TranscriberKind, KeyKind, ContactKind, AlertKind, ThemePref }
@@ -123,6 +123,8 @@ export interface AppState {
   sendHours?: SendHoursInfo | null
   /** v0.10.0: modo de teste dos follow-ups ligado até (epoch ms): a interface mostra a faixa de aviso */
   followupTestUntil?: number | null
+  /** v0.15.0: as campanhas automáticas estão pausadas pelo freio (a barra mostra o aviso com "Liberar") */
+  campaignBrake?: CampaignBrake | null
   /** o início do app falhou (mensagem curta, sem dados sensíveis): mostrar com "Tentar de novo" (`manualReconnect`) */
   startError?: string
 }

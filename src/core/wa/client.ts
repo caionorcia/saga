@@ -47,6 +47,7 @@ import {
 } from './groupHistory'
 import type { GroupHistoryFetchView } from '../../shared/copiloto'
 import { saveGroupKinds, type GroupKindLike } from './groupKinds'
+import { waAckSignal, waSendSignal, type WaSignalCode } from '../send/waSignal'
 import { chatHash, errCode, findSentEcho, hasRecentContactMessage, newMessageId, quotedMessage, unreadKeys, type WaKey } from '../send/logic'
 import { verifyUnknownSend } from '../send/verify'
 import { CONN_LOST_REASON, DEFAULT_SEND_OPTIONS, PAUSED_REASON, SEND_LIMITS, typingMs, type SendOptions } from '../../shared/send'
@@ -294,6 +295,7 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
  * Eventos: `'qr'(dataUrl)`, `'status'(ConnState)`, `'message'(NormalizedMessage)`,
  * `'disk'(low: boolean)` (só quando muda), `'contacts'()` (nomes de contatos mudaram), `'send'(jid)` (um envio mudou de estado),
  * `'participantsAdded'(groupJid)` (v0.11.0: entrou gente num grupo).
+ * `'sendSignal'(code)` (v0.15.0: o WhatsApp sinalizou excesso de envios ou restrição num envio; só o código curto).
  */
 export class WhatsAppClient extends EventEmitter {
   private readonly policy: ReconnectPolicy
@@ -352,6 +354,8 @@ export class WhatsAppClient extends EventEmitter {
    * e enquanto o pedido não termina nenhuma nova tentativa do mesmo envio é aceita
    */
   private inFlight = new Map<number, number>()
+  /** v0.15.0: os ids das últimas mensagens enviadas por este app (o recibo de erro de uma delas é um sinal) */
+  private recentSendIds = new Set<string>()
   private readonly rng: () => number
 
   constructor(private readonly deps: WhatsAppClientDeps) {
@@ -647,6 +651,15 @@ export class WhatsAppClient extends EventEmitter {
       }
     )
     on('messages.upsert', async (u: { messages: WAMessage[] }) => void (await this.ingest(u.messages ?? [])))
+    // v0.15.0: o recibo de erro de uma mensagem que ESTE app enviou (463 conta restrita, 429 excesso): só o código vai adiante
+    on('messages.update', (us: Array<{ key?: { id?: string | null; fromMe?: boolean | null } | null; update?: { status?: unknown; messageStubParameters?: unknown } | null }>) => {
+      for (const u of Array.isArray(us) ? us : []) {
+        const id = u?.key?.id
+        if (!u?.key?.fromMe || typeof id !== 'string' || !this.recentSendIds.has(id) || u.update?.status !== 0) continue
+        const code = waAckSignal(u.update?.messageStubParameters)
+        if (code) this.sendSignal(code, 'recibo')
+      }
+    })
     on('contacts.upsert', (cs: Contact[]) => this.learnContacts('contacts.upsert', cs ?? []))
     on('contacts.update', (cs: Partial<Contact>[]) => this.learnContacts('contacts.update', cs ?? []))
     on('chats.upsert', (cs: ChatLike[]) => this.learnChats('chats.upsert', cs ?? []))
@@ -660,8 +673,11 @@ export class WhatsAppClient extends EventEmitter {
     connection?: 'open' | 'connecting' | 'close'
     qr?: string
     lastDisconnect?: { error?: unknown }
+    reachoutTimeLock?: { isActive?: boolean } | null
   }): Promise<void> {
     if (u.connection) this.diag('wa_connection_update', u.connection)
+    // v0.15.0: a conta ficou temporariamente impedida de iniciar conversas (restrição do WhatsApp)
+    if (u.reachoutTimeLock?.isActive === true) this.sendSignal('account_restricted', 'restricao')
     if (u.qr) {
       this.socketProgressed = true
       this.qrThisSocket = true
@@ -1741,6 +1757,15 @@ export class WhatsAppClient extends EventEmitter {
    * (v0.6.0) passa exatamente por aqui, com as mesmas regras; só não cita e não grava `sent_text` (não tem resposta
    * aprovada). "Marcar como lida" vale igual: mandar mensagem numa conversa, no celular, também a deixa lida.
    */
+  /**
+   * v0.15.0: o WhatsApp deu sinal de excesso de envios ou de restrição num envio deste app. Só o código (nunca a mensagem
+   * do erro) vai ao registro e ao serviço (que pausa as campanhas automáticas).
+   */
+  private sendSignal(code: WaSignalCode, where: string): void {
+    this.diag('send_signal', `${code} (${where})`)
+    this.emit('sendSignal', code)
+  }
+
   private async executeSend(payload: { sendId?: unknown; attempt?: unknown; gen?: unknown }, signal?: AbortSignal): Promise<void> {
     const { repo, clock, queue } = this.deps
     const id = Number(payload?.sendId)
@@ -1821,6 +1846,8 @@ export class WhatsAppClient extends EventEmitter {
           await this.wait(typingMs(s.text, this.rng()))
           await sock.sendPresenceUpdate('paused', s.address)
         } catch (e) {
+          const sig = waSendSignal(e)
+          if (sig) this.sendSignal(sig, 'digitando')
           return fail(['typing'], `"digitando" falhou (${errCode(e)})`)
         }
       }
@@ -1843,6 +1870,8 @@ export class WhatsAppClient extends EventEmitter {
       }
       const msgId = newMessageId()
       if (!repo.sends.transition(s.id, s.attempt, ['typing'], 'sending', { newMsgId: msgId })) return
+      this.recentSendIds.add(msgId)
+      if (this.recentSendIds.size > 50) this.recentSendIds.delete(this.recentSendIds.values().next().value as string)
       this.inFlight.set(s.id, s.attempt)
       // sem resposta em 10 min (e a conexão de pé): desconhecido, mas o reenvio continua bloqueado até o pedido terminar
       const stall = setTimeout(() => {
@@ -1861,6 +1890,8 @@ export class WhatsAppClient extends EventEmitter {
       try {
         res = await sock.sendMessage(s.address, { text: s.text }, quote ? { quoted: quotedMessage(quote), messageId: msgId } : { messageId: msgId })
       } catch (e) {
+        const sig = waSendSignal(e)
+        if (sig) this.sendSignal(sig, 'envio')
         // o pedido pode ter saído: nunca reenviar no escuro
         if (repo.sends.transition(s.id, s.attempt, ['sending'], 'unknown', { error: `envio sem confirmação (${errCode(e)})` })) {
           this.diag('send_unknown', `${tag} o WhatsApp não confirmou o envio (${errCode(e)})`)

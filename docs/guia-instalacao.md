@@ -509,6 +509,23 @@ A equipe também pode mandar pelo Copiloto uma **campanha**: a mesma mensagem pr
 - Se a equipe parar a campanha no Copiloto, o cartão some e nada sai.
 - Em **Configurações › Copiloto da Saga** aparece **Campanhas: N na fila, próximo envio às HH:MM**.
 
+#### Campanhas automáticas (versão 0.15.0)
+
+Algumas campanhas podem sair **sem o seu clique**. Para isso, precisam das **duas chaves** ligadas:
+
+1. a equipe marcou a campanha como **automática** no Copiloto; **e**
+2. você ligou **Enviar campanhas automaticamente** em **Configurações › Copiloto da Saga** (vem **desligada**).
+
+Sem as duas, continua o cartão de sempre, esperando o seu **Enviar**. Também:
+
+- Só saem sozinhas as campanhas que **chegarem depois** de você ligar a opção. As que já estavam na tela continuam esperando você.
+- Na conversa aparece a linha **📣 Campanha: envio automático às HH:MM**, com o botão **Não enviar** (a equipe vê que você recusou).
+- **Mesmo ritmo seguro:** nunca antes do horário da equipe, **uma campanha a cada 5 minutos** (somando as que você confirma), só **das 08:00 às 20:00 (Brasília)**, e no máximo **40 automáticas por dia**. O que passar disso fica para o dia seguinte, pouco depois das 08:00.
+- Logo antes de cada envio, o SagaZap confere com o Copiloto se a equipe não parou a campanha. Se o Copiloto não responder, **nada sai** e ele tenta de novo mais tarde.
+- **Desligar a opção** (ou o envio ao Copiloto) cancela na hora o que estava na fila automática; as campanhas voltam a ser cartões.
+- Depois de **vincular o WhatsApp de novo** (QR Code), as campanhas das 24 horas seguintes ficam para a sua confirmação.
+- **Freio de segurança:** se o WhatsApp der qualquer sinal de excesso de envios ou de restrição da conta (ou se dois envios automáticos seguidos falharem), **todas as campanhas automáticas param**. Aparece no topo e em Configurações o aviso **"Campanhas automáticas pausadas: o WhatsApp sinalizou excesso de envios."** com o botão **Liberar**. Antes de liberar, espere algumas horas e confira se o WhatsApp do celular está normal.
+
 ## 5. O que significa a faixa de cima
 
 A faixa no topo mostra como o SagaZap está.

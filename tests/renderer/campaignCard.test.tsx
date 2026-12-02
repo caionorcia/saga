@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Suggestions } from '../../src/renderer/src/components/Suggestions'
-import { campaignStatusText } from '../../src/renderer/src/components/Followups'
+import { campaignAutoText, campaignStatusText } from '../../src/renderer/src/components/Followups'
 import { createFakeSaga, type FakeControl, type FakeOptions } from '../../src/renderer/src/dev/fakeSaga'
 import type { CampaignView } from '../../src/shared/copiloto'
 
@@ -61,5 +61,29 @@ describe('Campanha no privado (v0.14.0)', () => {
     expect(campaignStatusText({ ...base, status: 'responded', repliedAt: now - 60_000, outcome: 'accepted' }, now)).toBe('respondeu hoje às 11:59 · topou')
     expect(campaignStatusText({ ...base, status: 'responded', repliedAt: now, outcome: 'unclear' }, now)).toMatch(/não deu para saber/)
     expect(campaignStatusText({ ...base, status: 'no_reply' }, now)).toBe('sem resposta')
+  })
+})
+
+describe('Campanha com envio automático (v0.15.0)', () => {
+  it('a linha "📣 Campanha: envio automático às HH:MM" com "Não enviar" (vai ao Copiloto como recusada)', async () => {
+    const ctl = install({ campaign: 'auto' })
+    render(<Suggestions jid={JID} />)
+    const line = await screen.findByRole('status', { name: 'Campanha' })
+    expect(line.textContent).toMatch(/📣 Campanha: envio automático (às|amanhã às) 14:35/)
+    expect(screen.queryByRole('group', { name: 'Campanha — mensagem pronta' })).toBeNull()
+    await act(async () => {
+      fireEvent.click(within(line).getByRole('button', { name: 'Não enviar' }))
+    })
+    expect(calls(ctl, 'campaignAction')[0].args).toEqual([ID, { kind: 'decline' }])
+    expect((await screen.findByRole('status', { name: 'Campanha' })).textContent).toMatch(/recusada por você/)
+  })
+
+  it('o texto da linha conforme a espera', () => {
+    const now = new Date(2026, 11, 2, 12, 0).getTime()
+    const a = { state: 'scheduled', at: now + 35 * 60_000, wait: null, canCancel: true } as const
+    expect(campaignAutoText(a, now)).toBe('envio automático às 12:35')
+    expect(campaignAutoText({ ...a, wait: 'brake' }, now)).toBe('envio automático pausado (o WhatsApp sinalizou excesso de envios)')
+    expect(campaignAutoText({ ...a, wait: 'daily_cap' }, now)).toBe('envio automático amanhã (limite de 40 por dia)')
+    expect(campaignAutoText({ ...a, state: 'sending', canCancel: false }, now)).toBe('enviando…')
   })
 })

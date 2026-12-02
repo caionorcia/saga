@@ -197,7 +197,8 @@ function isSendAvulsa(i: unknown): boolean {
 }
 
 /**
- * Copiloto: só `enabled` e `autoFollowups` (sim/não, v0.8.0) e/ou `url` (texto curto; o formato é conferido no
+ * Copiloto: só `enabled`, `autoFollowups` (sim/não, v0.8.0) e `autoCampaigns` (v0.15.0), "Liberar" o freio
+ * (`releaseCampaignBrake: true`) e/ou `url` (texto curto; o formato é conferido no
  * serviço, com mensagem).
  */
 const CONVO_SIMPLE = new Set(['skip', 'decline', 'scheduled', 'complete', 'dismiss_suggestion', 'dismiss_needs_you', 'retry', 'cancel_send'])
@@ -247,13 +248,15 @@ function isCopilotoPatch(p: unknown): boolean {
   if (
     !isObj(p) ||
     Object.keys(p).length === 0 ||
-    !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest' || k === 'excludeGroup')
+    !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest' || k === 'excludeGroup' || k === 'autoCampaigns' || k === 'releaseCampaignBrake')
   )
     return false
   return (
     (p.excludeGroup === undefined || isExcludeGroup(p.excludeGroup)) &&
     (p.enabled === undefined || isBool(p.enabled)) &&
     (p.autoFollowups === undefined || isBool(p.autoFollowups)) &&
+    (p.autoCampaigns === undefined || isBool(p.autoCampaigns)) &&
+    (p.releaseCampaignBrake === undefined || p.releaseCampaignBrake === true) &&
     (p.followupTest === undefined || isBool(p.followupTest)) &&
     (p.url === undefined || (isStr(p.url) && p.url.length <= COPILOTO_URL_MAX))
   )
