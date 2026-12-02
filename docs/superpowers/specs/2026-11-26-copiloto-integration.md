@@ -680,3 +680,74 @@ em conversa individual e em grupo. O resto continua com a IA.
   o "precisa responder" das mensagens de 7 a 30 dias (sem alerta); o teto de gasto não segura mais a IA gratuita.
 - Junto: a mensagem de grupo de um @lid sem telefone conhecido deixava de contar como do contato quando a equipe estava
   carregada (SQL da equipe com remetente nulo); corrigido.
+
+# Adendo v2.2 — campanha no privado (2026-12-02)
+
+Definido pelo dono do Copiloto, que chamou de "v1.5" (aqui v2.2: o nosso v1.5 é a equipe no roster, e isto estende a fila
+v2 dos follow-ups). Mesma URL, mesmo segredo, mesmo `followup_update`.
+
+## `{version: 1, action: "followups_pending", accepts: ["onboarding", "sumido", "campanha"]}`
+Item novo na fila v2:
+```ts
+{ id: string, type: 'campanha',
+  target: { kind: 'individual', phone_hashes: string[] },   // sempre a conversa individual
+  text: string,                                             // a mensagem pronta (≤ 4000)
+  author: string | null, created_at: string,
+  goal: { send_after: string,          // ISO: nunca enviar antes
+          send_mode: 'confirm',        // o mentor confirma (ou edita) cada envio
+          end_day: number,             // dias sem resposta, contados do envio, até no_reply
+          guidelines: null, pending_items: [], cadence_days: [], meetings: [], meeting: null, note: null,
+          scheduling_link: null } }
+```
+- Achar a conversa individual pelo `phone_hashes` (como o avulso sem grupo). Não achou → `failed`
+  `conversa_nao_encontrada` (nunca começar conversa nova).
+- Sem a regra dos 30 dias (a conversa pode estar parada há meses). Nunca antes de `send_after`.
+- Contra bloqueio: no máximo 1 envio a cada 5 min, só das 08:00 às 20:00 (Brasília), mesmo com vários itens atrasados;
+  depois das 20:00, o dia seguinte às 08:00.
+- `stopped` (cancelado pela equipe): não enviar; se o cartão estiver aberto, fechar.
+
+## `followup_update` da campanha
+- `sent` `{final_text, sent_at}` · `declined` `recusado_pelo_mentor` · `failed` com `reason` curto · `no_reply` depois de
+  `end_day` dias sem resposta.
+- `responded` `{replied_at, summary (≤ 500), outcome: 'accepted' | 'declined' | 'unclear'}`: pode ir de novo a cada
+  resposta nova da pessoa.
+- Sem diretrizes (`guidelines` nulo, o caso agora): não responder sozinho; só avisar o Copiloto e deixar a conversa com
+  o mentor.
+- `results[].status` como antes (`updated`, `duplicate`, `cancelled`, `invalid`). Conferido no Copiloto (função
+  `apply_sagazap_followup_updates`): aceita `outcome` e, para `campanha`, `sent`/`responded`/`no_reply`/`declined`/
+  `failed`; `sent` depois de cancelada é guardado e volta `cancelled`; `responded` pode repetir; `no_reply` depois de
+  `responded` volta `duplicate`.
+
+## Implementação no SagaZap (v0.14.0)
+- Validação própria da campanha: `cadence_days` vazio, ausente ou em outro formato não recusa (é ignorado); alvo de
+  grupo, `send_after` ausente/inválido, texto vazio ou `end_day` fora de 0..365 = item inválido. `send_mode` diferente
+  de `confirm` vale como `confirm` (só contado no registro). `end_day` nulo = 7 dias. Tabela `copiloto_campaigns`
+  (schema v30); os relatórios usam a fila dos follow-ups de conversa (mesma ordem e espera crescente).
+- Conversa: a individual de telefone (as duas formas do 9º dígito) ou de @lid com telefone conhecido (memória, `lid_pn`,
+  armazenamento local); entre duas da mesma pessoa, a de mensagem mais recente. Achou sem nenhuma mensagem guardada (nem
+  da pessoa nem do mentor) → `failed` `sem_historico`.
+- **Regra dos 30 dias:** dispensada só para o envio de uma campanha numa conversa individual deste computador com pelo
+  menos uma mensagem guardada (retomar uma conversa que existe nunca é começar uma). Conferido no `prepareSend`, no
+  consumo da confirmação e de novo no `executeSend`. Para todo o resto a regra continua.
+- **Cartão** "Campanha — mensagem pronta" na conversa (autor, texto editável, **Enviar** / **Recusar**), a qualquer hora.
+  Nada sai sozinho. "Enviar" escolhe o horário na hora (nunca antes de `send_after`; pelo menos 5 min, + até 1 min
+  sorteado, depois da última campanha reservada ou posta na fila; dentro de 08:00–20:00 em Brasília, senão o próximo
+  dia às 08:00 + 1..10 min sorteados) e mostra "sai às HH:MM"; "Cancelar envio" devolve ao cartão.
+- **Envio:** pelo `prepareSend` + `sendAvulsa` (id da campanha como id do rascunho; o mesmo id nunca sai duas vezes),
+  com todas as travas (um envio por vez com a conexão estável, ritmo de 30–90 s e tetos por hora/dia do WhatsApp — a
+  campanha conta neles; teto cheio = espera na fila —, "digitando…", marcar como lida, sem citação, desconhecido nunca
+  reenviado). A janela das campanhas (08:00–20:00 em Brasília, fuso fixo) substitui o horário de envio do app para
+  esses envios e é conferida também antes do "digitando…" e logo antes de enviar; a janela fechando com a campanha
+  esperando (WhatsApp ocupado, sem conexão) a passa para a próxima abertura. Envio que não saiu (conexão caiu, falha)
+  volta ao cartão com o motivo.
+- **Resposta:** mensagem da pessoa na conversa depois do envio (o eco, ou 2 min depois sem ele). Depois de 1 min de
+  silêncio, a IA (mesma corrente, limitador e teto das sugestões) classifica topou/recusou/não dá para saber e resume em
+  pt-BR (≤ 500, sem telefones nem links no pedido); sem IA (sem chave, teto, erro) → `outcome: 'unclear'`, `summary:
+  null`. Cada resposta nova relata de novo (até 30 dias depois do envio). Nenhum rascunho de resposta: a conversa segue
+  no "Para responder" de sempre.
+- `no_reply` quando passam `end_day` dias do envio sem resposta. `stopped`/`cancelled_ids`/resultado `cancelled`: a
+  campanha para (um envio só na fila é cancelado; um que já começou termina e o relatório conta); `duplicate` antes do
+  envio também fecha.
+- Tela: linha da campanha na conversa (pendente até / na fila, sai às / enviando / enviada / respondeu com o resultado /
+  sem resposta) e, em Configurações › Copiloto da Saga, "Campanhas: N na fila, próximo envio às HH:MM". Registro: só
+  contagens e estados.

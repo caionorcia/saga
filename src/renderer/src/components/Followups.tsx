@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SagaApi, SendView } from '../../../shared/api'
 import {
+  CAMPAIGN_LIMITS,
   CONVO_FINAL,
   CONVO_LIMITS,
   FOLLOWUP_LIMITS,
   convoStatusText,
   convoTitle,
+  campaignOutcomeText,
   followupReasonText,
+  type CampaignAction,
+  type CampaignView,
   type ConvoAction,
   type ConvoView,
   type FollowupView
@@ -69,6 +73,32 @@ export function useConvos(): ConvoView[] | null {
   return list
 }
 
+/** v0.14.0: as campanhas no privado, atualizadas quando mudam (e a cada 30 s: o "sai às HH:MM"). `null` = carregando. */
+export function useCampaigns(): CampaignView[] | null {
+  const [list, setList] = useState<CampaignView[] | null>(null)
+  useEffect(() => {
+    const a = api()
+    if (!a?.listCampaigns) {
+      setList([])
+      return
+    }
+    let alive = true
+    const load = () =>
+      void a.listCampaigns!()
+        .then((l) => alive && setList(Array.isArray(l) ? l : []))
+        .catch(() => alive && setList((old) => old ?? []))
+    load()
+    const off = a.onFollowupsChanged?.(load)
+    const timer = setInterval(load, 30_000)
+    return () => {
+      alive = false
+      off?.()
+      clearInterval(timer)
+    }
+  }, [])
+  return list
+}
+
 /** "por Equipe Saga · Marina, 26/11 às 14:05" */
 export function followupByline(f: Pick<FollowupView, 'author' | 'createdAt'>): string {
   const d = new Date(f.createdAt)
@@ -92,12 +122,18 @@ interface SectionProps {
 export function FollowupSection({ jid, drafts, sends, onQueued }: SectionProps) {
   const all = useFollowups()
   const convos = useConvos()
+  const campaigns = useCampaigns()
   const mine = (all ?? []).filter((f) => f.jid === jid)
   // v0.10.0: o follow-up de conversa fica no topo (as sugestões normais não geram sozinhas nesse grupo)
   const mineConvos = (convos ?? []).filter((c) => c.jid === jid)
-  if (mine.length === 0 && mineConvos.length === 0) return null
+  // v0.14.0: a campanha no privado desta conversa
+  const mineCampaigns = (campaigns ?? []).filter((c) => c.jid === jid)
+  if (mine.length === 0 && mineConvos.length === 0 && mineCampaigns.length === 0) return null
   return (
     <div className="fu-section">
+      {mineCampaigns.map((c) => (
+        <CampaignCard key={c.id} campaign={c} />
+      ))}
       {mineConvos.map((c) => (
         <ConvoCard key={c.id} convo={c} />
       ))}
@@ -546,6 +582,118 @@ function ConvoCard({ convo: c }: { convo: ConvoView }) {
           </button>
         )}
       </div>
+    </div>
+  )
+}
+
+// --- v0.14.0: campanha no privado (Adendo v2.2) ---
+
+/** A linha de situação da campanha (pendente até / na fila / enviada / respondeu / sem resposta). */
+export function campaignStatusText(c: CampaignView, now = Date.now()): string {
+  switch (c.status) {
+    case 'waiting':
+      return c.sendAfter > now ? `pendente até ${whenText(c.sendAfter, now)}` : 'esperando você'
+    case 'approved':
+      return c.plannedAt !== null && c.plannedAt > now ? `na fila, sai ${whenText(c.plannedAt, now)}` : 'na fila, sai em instantes'
+    case 'sending':
+      return c.unknown ? 'o WhatsApp não confirmou o envio (nunca reenviado)' : 'enviando…'
+    case 'sent':
+      return `enviada${c.sentAt ? ` ${whenText(c.sentAt, now)}` : ''}${c.noReplyAt ? ` · aguardando resposta até ${whenText(c.noReplyAt, now)}` : ''}`
+    case 'responded':
+      return `respondeu${c.repliedAt ? ` ${whenText(c.repliedAt, now)}` : ''} · ${campaignOutcomeText(c.outcome)}`
+    case 'no_reply':
+      return 'sem resposta'
+    case 'declined':
+      return 'recusada por você'
+    case 'failed':
+      return `não enviada (${(c.reason ?? 'não foi possível enviar').replace(/_/g, ' ')})`
+    case 'cancelled':
+      return 'parada pela equipe no Copiloto'
+  }
+}
+
+function CampaignCard({ campaign: c }: { campaign: CampaignView }) {
+  const [text, setText] = useState(c.finalText ?? c.text)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const label = 'Campanha — mensagem pronta'
+  const run = async (a: CampaignAction) => {
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await window.saga.campaignAction(c.id, a)
+      if (!r.ok) setError(r.message)
+    } catch {
+      setError('Não foi possível salvar. Tente de novo.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // depois do envio (ou encerrada): só uma linha de situação na conversa
+  if (c.status !== 'waiting' && c.status !== 'approved' && c.status !== 'sending') {
+    const good = c.status === 'sent' || (c.status === 'responded' && c.outcome === 'accepted')
+    return (
+      <div className="fu-auto small campaign-line" role="status" aria-label="Campanha" title={c.summary ?? undefined}>
+        <span>
+          📣 Campanha: <strong className={good ? 'fu-ok' : undefined}>{campaignStatusText(c)}</strong>
+          {c.status === 'responded' && c.summary ? ` — ${c.summary}` : ''}
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="sug-card fu-card campaign-card" role="group" aria-label={label}>
+      <div className="sug-head">
+        <span className="sug-label">📣 {label}</span>
+      </div>
+      <p className="muted small fu-byline">
+        {followupByline(c)} · {campaignStatusText(c)}
+      </p>
+      <label className="small convo-draft-label" htmlFor={`campaign-${c.id}`}>
+        Mensagem (edite à vontade)
+      </label>
+      <textarea
+        id={`campaign-${c.id}`}
+        rows={6}
+        maxLength={CAMPAIGN_LIMITS.textChars}
+        value={c.status === 'waiting' ? text : (c.finalText ?? text)}
+        readOnly={c.status !== 'waiting'}
+        onChange={(e) => setText(e.target.value)}
+      />
+      {c.sendError && <p className="small fu-result fu-bad">O envio anterior não saiu ({c.sendError}). Pode enviar de novo.</p>}
+      {c.status === 'waiting' && (
+        <p className="muted small fu-note">Campanhas saem uma a cada 5 minutos, das 08:00 às 20:00 (Brasília). O “Enviar” põe na fila e mostra o horário.</p>
+      )}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+      {c.status === 'waiting' && (
+        <div className="convo-actions">
+          <button type="button" className="btn" disabled={busy} onClick={() => void run({ kind: 'decline' })}>
+            Recusar
+          </button>
+          <button type="button" className="btn btn-primary" disabled={busy || !text.trim()} onClick={() => void run({ kind: 'send', text })}>
+            Enviar
+          </button>
+        </div>
+      )}
+      {(c.status === 'approved' || (c.status === 'sending' && !c.unknown)) && (
+        <p className="small convo-state" role="status">
+          {c.status === 'approved' ? (c.plannedAt !== null && c.plannedAt > Date.now() ? `Na fila ✓ Sai às ${hhmm(c.plannedAt)}.` : 'Na fila ✓ Sai em instantes.') : 'Enviando…'}{' '}
+          <button type="button" className="link-btn" disabled={busy} onClick={() => void run({ kind: 'cancel_send' })}>
+            Cancelar envio
+          </button>
+        </p>
+      )}
+      {c.status === 'sending' && c.unknown && (
+        <p className="small convo-state fu-bad" role="status">
+          O WhatsApp não confirmou o envio. O SagaZap confere na conversa e nunca reenvia sozinho.
+        </p>
+      )}
     </div>
   )
 }

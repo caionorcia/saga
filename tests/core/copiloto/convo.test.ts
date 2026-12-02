@@ -20,8 +20,8 @@ const goal = (o: Record<string, unknown> = {}) => ({ pending_items: [], scheduli
 const sumido = (o: Record<string, unknown> = {}) => ({ id: ID, type: 'sumido', target: group, text: null, author: 'Equipe', created_at: iso, goal: goal(), ...o })
 
 describe('contrato v2: followups_pending', () => {
-  it('o pedido manda accepts: ["onboarding", "sumido"]', () => {
-    expect(JSON.parse(PENDING_REQUEST)).toEqual({ version: 1, action: 'followups_pending', accepts: ['onboarding', 'sumido'] })
+  it('o pedido manda accepts: ["onboarding", "sumido", "campanha"]', () => {
+    expect(JSON.parse(PENDING_REQUEST)).toEqual({ version: 1, action: 'followups_pending', accepts: ['onboarding', 'sumido', 'campanha'] })
   })
 
   it('v2: avulso, onboarding e sumido; stopped junta com cancelled_ids; avulso sem auto_send = false', () => {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CopilotoStatus } from '../../../shared/copiloto'
-import { COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, searchesLine, senderRepairLine } from '../../../shared/copiloto'
+import { COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine } from '../../../shared/copiloto'
 import { formatDay, formatTime } from '../format'
 import { Group, Info } from './SettingsParts'
 import { MentorGroups } from './MentorGroups'
@@ -167,6 +167,7 @@ export function CopilotoSection() {
             ` Ligado até ${new Date(st.followupTestUntil).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.`}
         </p>
         {st.convosActive > 0 && <p className="help">Follow-ups de conversa em andamento: {st.convosActive}</p>}
+        {st.campaigns && <p className="help">{campaignsLine(st.campaigns)}</p>}
       </section>
 
       <section className="s-card" aria-labelledby="copiloto-conn-title">

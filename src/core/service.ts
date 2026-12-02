@@ -70,15 +70,21 @@ import {
   type FollowupOpenResult,
   type FollowupView,
   CONVO_REASON,
+  CAMPAIGN_REASON,
   type ConvoAction,
   type ConvoActionResult,
-  type ConvoView
+  type ConvoView,
+  type CampaignAction,
+  type CampaignActionResult,
+  type CampaignView
 } from '../shared/copiloto'
 import { followupView, type FollowupRow } from './db/followupRepo'
 import { shortReason } from './copiloto/followups'
 import type { MembershipCheckResult, MembershipGroupOption, MembershipKey, MembershipView } from '../shared/membership'
 import { FollowupAutoSender } from './copiloto/autoSend'
 import { ConvoEngine, type ConvoDispatch } from './copiloto/convo'
+import { CampaignEngine, campaignWindowAt, inCampaignWindow, type CampaignDispatch } from './copiloto/campaign'
+import { classifyCampaignReply } from './ai/campaignOutcome'
 import { draftConvoMessage, type ConvoPromptInput } from './ai/convoPrompt'
 import { selectExamples } from './memory/memory'
 import { knowledgeFor } from './kb/retrieve'
@@ -99,7 +105,7 @@ import {
   type SendView,
   DRAFT_ID_RE
 } from '../shared/send'
-import { OUTSIDE_HOURS_REASON, isWithinSendHours, outsideHoursText, sendHoursInfo, type SendHoursInfo, type SendSchedule } from '../shared/sendHours'
+import { OUTSIDE_HOURS_REASON, formatNextWindow, isWithinSendHours, outsideHoursText, sendHoursInfo, type SendHoursInfo, type SendSchedule } from '../shared/sendHours'
 import type {
   AiErrorCode,
   AnalysisResult,
@@ -310,6 +316,8 @@ export class SagaService extends EventEmitter {
   readonly autoFollowups: FollowupAutoSender
   /** v0.10.0: follow-ups de conversa (onboarding/sumido) */
   readonly convos: ConvoEngine
+  /** v0.14.0 (Adendo v2.2): campanhas no privado */
+  readonly campaigns: CampaignEngine
   /** desde quando a conexão está aberta (null = fechada): o envio automático só sai com ela estável */
   private connOpenSince: number | null = null
   /** v0.8.1: quando esta execução começou (a consulta dos grupos feita depois disso vale para o reenvio dos grupos) */
@@ -458,6 +466,26 @@ export class SagaService extends EventEmitter {
     })
     this.copiloto.setConvoHandler(this.convos)
 
+    this.campaigns = new CampaignEngine({
+      repo,
+      clock,
+      rng,
+      active: () => this.copiloto.healthy(),
+      eligible: (jid) => this.campaignEligible(jid),
+      ready: () => this.autoReady(),
+      busy: () => this.repo.sends.listByStatus('queued', 'typing', 'sending').length > 0,
+      limiterAt: (now) => this.limiters.wa_send.nextAllowedAt(now),
+      dispatch: (c, text) => this.campaignDispatch(c.jid, c.id, text),
+      cancelSend: (id) => this.cancelSendNow(id),
+      classify: (invite, replies) => this.campaignClassify(invite, replies),
+      diag: (k, d) => this.diag(k, d),
+      changed: () => this.markFollowups(),
+      kick: () => {
+        if (this.copiloto.enabled()) this.copiloto.kick()
+      }
+    })
+    this.copiloto.setCampaignHandler(this.campaigns)
+
     const lim = (name: LimiterName) => new RateLimiter(LIMITS[name], clock, rng, { repo, key: `limiter:${name}` })
     this.limiters = {
       wa_media: lim('wa_media'),
@@ -591,7 +619,10 @@ export class SagaService extends EventEmitter {
       ...(opts.diag ? { diag: opts.diag } : {}),
       sendOptions: () => this.settings.sendOptions(),
       sendGuard: (s) => this.autoSendGuard(s),
-      recentContactExempt: (s) => this.convos.isConvoSend(s.id) && this.convoGroupEligible(s.jid).ok
+      recentContactExempt: (s) =>
+        (this.convos.isConvoSend(s.id) && this.convoGroupEligible(s.jid).ok) || (this.campaigns.isCampaignSend(s.id) && this.campaignEligible(s.jid).ok),
+      // v0.14.0: o envio da campanha segue a janela das campanhas (08:00–20:00 em Brasília), não o horário do app
+      ownSendWindow: (s) => (!s.forced && s.kind === 'avulsa' && this.campaigns.isCampaignSend(s.id) ? inCampaignWindow(this.clock.now()) : null)
     })
     this.wa.on('send', (jid: string) => this.markSends(jid))
     this.wa.on('qr', (dataUrl: string) => {
@@ -1554,7 +1585,11 @@ export class SagaService extends EventEmitter {
     return this.prepareSendNow(input)
   }
 
-  private prepareSendNow(input: PrepareSendInput, exempt30 = false): PrepareSendResult {
+  /**
+   * `exempt30`: a regra dos 30 dias não vale (follow-up de conversa no grupo, campanha no privado). `ownWindow`
+   * (v0.14.0, campanha): a janela das campanhas (08:00–20:00 em Brasília) no lugar do horário de envio do app.
+   */
+  private prepareSendNow(input: PrepareSendInput, exempt30 = false, ownWindow = false): PrepareSendResult {
     const jid = input.jid
     const text = input.text.trim()
     const forced = input.forced === true
@@ -1573,13 +1608,21 @@ export class SagaService extends EventEmitter {
     const phone = contact.isGroup || jid.endsWith('@lid') ? null : formatPhone(jid)
     const draft = { jid, text, kind, recipient: { name: contact.displayName, phone, isGroup: contact.isGroup }, quote, options }
     // fora do horário de envio: sem "Forçar envio" não há token (nada pode sair); a confirmação mostra o aviso
-    const outsideHours = this.outsideHours(options.schedule)
+    const outsideHours = ownWindow ? this.outsideCampaignWindow() : this.outsideHours(options.schedule)
     if (outsideHours && !forced) {
       this.diag('send_outside_hours', `chat=${chatHash(jid)} confirmação aberta fora do horário`)
       return { ok: false, code: 'outside_hours', message: outsideHoursText(outsideHours), nextAllowedAt: outsideHours.nextAllowedAt, hours: outsideHours, draft }
     }
     const { token, expiresAt } = this.sendGate.issue(jid, text, { address: bind.address, quotedId: q?.id ?? null, forced, kind })
     return { ok: true, preview: { token, expiresAt, ...draft, forced, outsideHours } }
+  }
+
+  /** v0.14.0: fora da janela das campanhas (08:00–20:00 em Brasília)? Como o `outsideHours`, com a próxima abertura. */
+  private outsideCampaignWindow(): SendHoursInfo | null {
+    const now = this.clock.now()
+    if (inCampaignWindow(now)) return null
+    const at = campaignWindowAt(now, () => 0)
+    return { summary: 'campanhas: 08:00–20:00 em Brasília', nextAllowedAt: at, next: formatNextWindow(at, now) }
   }
 
   /** Fora do horário de envio agora? A situação (resumo e próximo horário); null = pode enviar (ou sem horário). */
@@ -1634,7 +1677,7 @@ export class SagaService extends EventEmitter {
    * O corpo do `sendAvulsa`. `auto` (v0.8.0) só vem do envio automático de um follow-up, que fez a confirmação aqui
    * dentro com o mesmo `prepareSend` (token de uso único, nunca "Forçar envio"); fica marcado no envio.
    */
-  private sendAvulsaNow(input: SendAvulsaInput, auto: boolean, exempt30 = false): SendReplyResult {
+  private sendAvulsaNow(input: SendAvulsaInput, auto: boolean, exempt30 = false, ownWindow = false): SendReplyResult {
     const jid = input.jid
     const text = input.text.trim()
     if (typeof input.draftId !== 'string' || !DRAFT_ID_RE.test(input.draftId)) {
@@ -1647,7 +1690,7 @@ export class SagaService extends EventEmitter {
       const refused = this.followupSendRefusal(followup, jid, text)
       if (refused) return refused
     }
-    const gate = this.consumeConfirmation(input.token, jid, text, 'avulsa', exempt30)
+    const gate = this.consumeConfirmation(input.token, jid, text, 'avulsa', exempt30, ownWindow)
     if (!gate.ok) {
       // a regra dos 30 dias barrou: o follow-up volta ao Copiloto como "não dá para enviar"
       if (followup && gate.code === 'no_recent_contact') this.copiloto.finishFollowup(followup.id, 'failed', FOLLOWUP_REASON.outside30)
@@ -1791,6 +1834,12 @@ export class SagaService extends EventEmitter {
     } catch (e) {
       fail(e)
     }
+    // v0.14.0: as campanhas no privado andam no mesmo ritmo (mensagem nova, envio que mudou, a varredura de 15 s)
+    try {
+      void this.campaigns.tick().catch(fail)
+    } catch (e) {
+      fail(e)
+    }
   }
 
   /** O rascunho da IA para a conversa (mesma corrente, limitador e teto das sugestões; memória de estilo e base). */
@@ -1850,6 +1899,66 @@ export class SagaService extends EventEmitter {
     return r
   }
 
+  // --- campanhas no privado (v0.14.0, Adendo v2.2) ---
+
+  /**
+   * A regra dos 30 dias não vale para a campanha SÓ numa conversa individual que já está neste computador com pelo
+   * menos uma mensagem guardada (dele ou do mentor): é retomar uma conversa que existe, nunca começar uma nova.
+   */
+  private campaignEligible(jid: string): { ok: true } | { ok: false; reason: string } {
+    if (this.repo.isGroup(jid) || !this.repo.listContacts({ includeHidden: true }).some((c) => c.jid === jid)) return { ok: false, reason: CAMPAIGN_REASON.notFound }
+    if (!this.repo.listMessages(jid, 300).some((m) => m.kind === 'text' || m.kind === 'audio' || m.kind === 'other')) return { ok: false, reason: CAMPAIGN_REASON.noHistory }
+    return { ok: true }
+  }
+
+  /**
+   * O envio de uma campanha confirmada: o mesmo caminho da mensagem avulsa (token de uso único, id da campanha como id
+   * do rascunho), sem a regra dos 30 dias (ver `campaignEligible`). A mesma campanha nunca sai duas vezes.
+   */
+  private campaignDispatch(jid: string, id: string, text: string): CampaignDispatch {
+    for (const sid of this.repo.followups.sendIdsOf(id, jid)) {
+      const s = this.repo.sends.get(sid)!
+      if (s.status === 'sent' || s.status === 'unknown' || SEND_ACTIVE.has(s.status)) return { ok: false, code: 'in_flight', message: SEND_REFUSAL_TEXT.in_flight }
+    }
+    const exempt = this.campaignEligible(jid).ok
+    if (!exempt) return { ok: false, code: 'unknown_chat', message: SEND_REFUSAL_TEXT.unknown_chat }
+    const prep = this.prepareSendNow({ jid, text, kind: 'avulsa' }, true, true)
+    if (!prep.ok) return { ok: false, code: prep.code, message: prep.message }
+    const r = this.sendAvulsaNow({ token: prep.preview.token, jid, text: prep.preview.text, draftId: id }, false, true, true)
+    if (!r.ok) return { ok: false, code: r.code, message: r.message }
+    this.sendDiag('send_followup', this.repo.sends.get(r.send.id)!, 'campanha do Copiloto')
+    return { ok: true, sendId: r.send.id }
+  }
+
+  /** Topou/recusou/não dá para saber, pela mesma corrente de IA das sugestões. Sem chave: lança (vira `unclear`). */
+  private async campaignClassify(invite: string, replies: string[]) {
+    const s = this.settings.get()
+    const key = this.settings.getKey(s.provider)
+    if (!key) throw new MissingKeyError()
+    try {
+      return await classifyCampaignReply(
+        { llm: this.chatLlm(s.provider, key), limiter: this.limiters.llm, cost: this.cost, capUsd: s.dailyCapUsd, clock: this.clock, diag: (k, d) => this.diag(k, d) },
+        invite,
+        replies
+      )
+    } finally {
+      this.markState()
+    }
+  }
+
+  /** As campanhas (as que andam e, por algumas horas, as encerradas). */
+  async listCampaigns(): Promise<CampaignView[]> {
+    this.convoTick()
+    return this.campaigns.list(FOLLOWUP_LIMITS.recentMs)
+  }
+
+  /** Um botão do cartão. "Enviar" só põe na fila das campanhas: o envio sai no horário escolhido, com todas as travas. */
+  async campaignAction(id: string, action: CampaignAction): Promise<CampaignActionResult> {
+    const r = this.campaigns.action(id, action)
+    this.convoTick()
+    return r
+  }
+
   // --- follow-up do Copiloto (v0.7.0) ---
 
   /** Os follow-ups que a interface mostra (esperando, saindo, e por algumas horas os enviados e os sem envio). */
@@ -1898,7 +2007,8 @@ export class SagaService extends EventEmitter {
     jid: string,
     text: string,
     kind: SendKind,
-    exempt30 = false
+    exempt30 = false,
+    ownWindow = false
   ): { ok: true; bind: SendBinding; outside: SendHoursInfo | null } | { ok: false; code: SendRefusal | 'not_confirmed'; message: string } {
     const bind = this.sendGate.consume(token, jid, text, kind)
     if (!bind) {
@@ -1911,7 +2021,7 @@ export class SagaService extends EventEmitter {
       return { ok: false, code: refusal, message: SEND_REFUSAL_TEXT[refusal] }
     }
     // a confirmação sem "Forçar envio" nunca vale fora do horário (mesmo que o diálogo tenha aberto dentro dele)
-    const outside = this.outsideHours(this.settings.sendOptions().schedule)
+    const outside = ownWindow ? this.outsideCampaignWindow() : this.outsideHours(this.settings.sendOptions().schedule)
     if (outside && !bind.forced) {
       this.diag('send_outside_hours', `chat=${chatHash(jid)} confirmação sem forçar, fora do horário`)
       return { ok: false, code: 'outside_hours', message: outsideHoursText(outside) }

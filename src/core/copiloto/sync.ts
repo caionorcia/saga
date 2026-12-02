@@ -33,7 +33,7 @@ import { SEND_ACTIVE } from '../../shared/send'
 import { findSentEcho } from '../send/logic'
 import type { FollowupRow } from '../db/followupRepo'
 import { EventBuilder, serialize } from './events'
-import { PENDING_REQUEST, parsePending, resolveTarget, shortReason, type FollowupUpdate, type ParsedPending, type PendingConvo, type PendingFollowup } from './followups'
+import { PENDING_REQUEST, parsePending, resolveTarget, shortReason, type FollowupUpdate, type ParsedPending, type PendingCampaign, type PendingConvo, type PendingFollowup } from './followups'
 import { generateCode, isMenteePhone, isRosterHash, isTeamPhone, messageEventId, resolvePhone } from './identity'
 import { mayHaveOlder, runView, localDayStart as localDay } from '../wa/groupHistory'
 import { COPILOTO_SEARCH_LIMITS, parseSearchPending, runCopilotoSearch } from './search'
@@ -128,6 +128,13 @@ export interface ConvoHandler {
   onReportResult(convoId: string, result: string): void
 }
 
+/** v0.14.0 (Adendo v2.2): quem cuida das campanhas no privado: o motor do serviço. */
+export interface CampaignHandler {
+  deliver(p: PendingCampaign, jid: string | null): 'new' | null
+  stop(id: string): boolean
+  onReportResult(id: string, result: string): void
+}
+
 const K = COPILOTO_KEYS
 
 export interface CopilotoSyncDeps {
@@ -200,6 +207,7 @@ export class CopilotoSync {
   private searchAnswered = new Map<string, number>()
 
   private convos: ConvoHandler | null = null
+  private campaigns: CampaignHandler | null = null
   private convoReportFailures = 0
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria */
   readonly membership: GroupMembership
@@ -221,6 +229,11 @@ export class CopilotoSync {
   /** v0.10.0: o motor das conversas de follow-up (criado depois, no serviço). */
   setConvoHandler(h: ConvoHandler): void {
     this.convos = h
+  }
+
+  /** v0.14.0: o motor das campanhas no privado (criado depois, no serviço). */
+  setCampaignHandler(h: CampaignHandler): void {
+    this.campaigns = h
   }
 
   /** v0.10.0: "Modo de teste dos follow-ups" ligado agora? (desliga sozinho depois de 2 h) */
@@ -445,6 +458,7 @@ export class CopilotoSync {
       searches: this.searchStats(),
       followupTestUntil: this.followupTestUntil(),
       convosActive: this.repo.convos.activeCount(),
+      campaigns: this.repo.campaigns.queueStats(),
       membership: this.membership.view()
     }
   }
@@ -595,6 +609,7 @@ export class CopilotoSync {
       this.membership.reset()
       this.repo.followups.clearAll()
       this.repo.convos.clearAll()
+      this.repo.campaigns.clearAll()
       this.deps.onFollowups?.()
       this.repo.deleteSetting(K.roster)
       this.refreshTeam()
@@ -711,6 +726,7 @@ export class CopilotoSync {
         this.repo.copiloto.pruneDone(now - COPILOTO_LIMITS.keepDoneMs)
         this.repo.followups.prune(now - COPILOTO_LIMITS.keepDoneMs)
         this.repo.convos.prune(now - COPILOTO_LIMITS.keepDoneMs)
+        this.repo.campaigns.prune(now - COPILOTO_LIMITS.keepDoneMs)
       } else if (r.auth) {
         return null
       } else {
@@ -1453,6 +1469,23 @@ export class CopilotoSync {
       if (fresh2 || updated || auto) this.diag('copiloto_convos', `recebidas=${parsed.convos.length} novas=${fresh2} atualizadas=${updated} auto_como_confirmacao=${auto}`)
       if (fresh2 || updated) this.followupsChanged()
     }
+    // v0.14.0 (Adendo v2.2): campanhas no privado (só a conversa individual; nunca começa uma conversa nova)
+    if (this.campaigns && parsed.campaigns.length > 0) {
+      let fresh3 = 0
+      let failed = 0
+      for (const c of parsed.campaigns) {
+        if (this.repo.campaigns.has(c.id) || this.repo.followups.has(c.id) || this.repo.convos.has(c.id) || parsed.cancelledIds.includes(c.id)) continue
+        const jid = resolveTarget(c.target, chats(), (j) => this.phoneOf(j))
+        if (this.campaigns.deliver(c, jid) === 'new') {
+          fresh3++
+          if (this.repo.campaigns.get(c.id)?.status === 'failed') failed++
+        }
+      }
+      if (fresh3) {
+        this.diag('copiloto_campaigns', `recebidas=${parsed.campaigns.length} novas=${fresh3} sem_conversa_ou_historico=${failed}`)
+        this.followupsChanged()
+      }
+    }
     if (fresh.length > 0) {
       for (const f of fresh) {
         const jid = resolveTarget(f.target, chats(), (j) => this.phoneOf(j))
@@ -1475,6 +1508,11 @@ export class CopilotoSync {
   private applyCancelled(ids: ReadonlyArray<string>): number {
     let n = 0
     for (const id of ids) {
+      // v0.14.0: `stopped` de uma campanha: não sai; o cartão fecha
+      if (this.repo.campaigns.has(id)) {
+        if (this.campaigns?.stop(id)) n++
+        continue
+      }
       // v0.10.0: `stopped` de uma conversa de follow-up: para já
       if (this.repo.convos.has(id)) {
         if (this.convos?.stop(id, 'cancelled')) n++
@@ -1679,7 +1717,11 @@ export class CopilotoSync {
       this.convoReportFailures = 0
       this.diag('copiloto_convos', `relatorio status=${r.status} itens=${rows.length} ${[...counts].map(([k, n]) => `${k}=${n}`).join(' ')}`)
       if (r.status === 400) this.repo.logEvent('copiloto_error', `follow-ups de conversa: status=400 relatórios=${rows.length} marcados como inválidos`)
-      for (const [id, res] of stop) this.convos?.onReportResult(id, res)
+      // v0.14.0: os relatórios das campanhas vão na mesma fila
+      for (const [id, res] of stop) {
+        if (this.repo.campaigns.has(id)) this.campaigns?.onReportResult(id, res)
+        else this.convos?.onReportResult(id, res)
+      }
       if (stop.size) this.followupsChanged()
       return
     }

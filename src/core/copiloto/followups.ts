@@ -7,7 +7,7 @@
  * - Nunca há telefone em claro do lado do Copiloto: só hashes vêm e vão.
  */
 import { DRAFT_ID_RE } from '../../shared/send'
-import { CONVO_LIMITS, FOLLOWUP_LIMITS, type ConvoGoal, type ConvoType, type FollowupStatus } from '../../shared/copiloto'
+import { CAMPAIGN_LIMITS, CONVO_LIMITS, FOLLOWUP_LIMITS, type ConvoGoal, type ConvoType, type FollowupStatus } from '../../shared/copiloto'
 import { chatKey, isRosterHash, phoneVariants, rosterHash } from './identity'
 
 export type FollowupTarget = { kind: 'individual'; phone_hashes: string[] } | { kind: 'group'; chat_key: string }
@@ -39,6 +39,28 @@ export interface PendingConvo {
   /** epoch ms */
   createdAt: number
   goal: ConvoGoal
+}
+
+/**
+ * v0.14.0 (Adendo v2.2, "v1.5" do dono do Copiloto): campanha no privado. Texto pronto, só na conversa individual,
+ * nunca antes de `sendAfter`; o mentor confirma (ou edita) cada envio. Sem cadência (`cadence_days` vem vazio e é
+ * ignorado).
+ */
+export interface PendingCampaign {
+  id: string
+  target: { kind: 'individual'; phone_hashes: string[] }
+  text: string
+  author: string | null
+  /** epoch ms */
+  createdAt: number
+  /** epoch ms: nunca sai antes disso */
+  sendAfter: number
+  /** dias sem resposta, contados do envio, até `no_reply`; null = padrão (7) */
+  endDay: number | null
+  /** diretrizes do dono (guardadas; por ora a campanha nunca responde sozinha) */
+  guidelines: string | null
+  /** o `send_mode` como veio (só `confirm` vale por enquanto: qualquer outro valor também espera o mentor) */
+  sendModeRaw: string | null
 }
 
 /** Hashes de telefone por follow-up: as duas formas de cada número (mais que isso é engano do servidor). */
@@ -179,13 +201,50 @@ export function parseConvo(v: unknown): PendingConvo | null {
   return { id: f.id, type: f.type, target, author: a.author, createdAt, goal }
 }
 
-/** O pedido do `followups_pending`: com `accepts`, o Copiloto responde no formato v2 (onboarding e sumido). */
-export const PENDING_REQUEST = JSON.stringify({ version: 1, action: 'followups_pending', accepts: ['onboarding', 'sumido'] })
+/**
+ * v0.14.0: uma campanha da fila v2; null se fora do contrato. Validação própria: sem cadência (a `cadence_days` vazia,
+ * ausente ou em outro formato é ignorada), alvo sempre individual, `goal.send_after` obrigatório.
+ */
+export function parseCampaign(v: unknown): PendingCampaign | null {
+  const f = v as { id?: unknown; type?: unknown; target?: unknown; text?: unknown; author?: unknown; created_at?: unknown; goal?: unknown } | null
+  if (!f || typeof f !== 'object' || f.type !== 'campanha') return null
+  if (typeof f.id !== 'string' || !DRAFT_ID_RE.test(f.id)) return null
+  const target = parseTarget(f.target)
+  if (!target || target.kind !== 'individual') return null
+  if (typeof f.text !== 'string') return null
+  const text = f.text.trim()
+  if (!text || [...text].length > CAMPAIGN_LIMITS.textChars) return null
+  const a = parseAuthor(f.author)
+  if (!a.ok) return null
+  if (typeof f.created_at !== 'string') return null
+  const createdAt = Date.parse(f.created_at)
+  if (!Number.isFinite(createdAt)) return null
+  const g = f.goal as { send_after?: unknown; end_day?: unknown; guidelines?: unknown; send_mode?: unknown } | null
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return null
+  if (typeof g.send_after !== 'string') return null
+  const sendAfter = Date.parse(g.send_after)
+  if (!Number.isFinite(sendAfter)) return null
+  let endDay: number | null = null
+  if (g.end_day !== undefined && g.end_day !== null) {
+    if (!Number.isInteger(g.end_day) || (g.end_day as number) < 0 || (g.end_day as number) > CONVO_LIMITS.cadenceDayMax) return null
+    endDay = g.end_day as number
+  }
+  if (g.guidelines !== undefined && g.guidelines !== null && typeof g.guidelines !== 'string') return null
+  const gl = typeof g.guidelines === 'string' ? g.guidelines.trim() : ''
+  const guidelines = gl ? [...gl].slice(0, CONVO_LIMITS.guidelinesChars).join('') : null
+  const sendModeRaw = typeof g.send_mode === 'string' ? g.send_mode.slice(0, 20) : null
+  return { id: f.id, target, text, author: a.author, createdAt, sendAfter, endDay, guidelines, sendModeRaw }
+}
+
+/** O pedido do `followups_pending`: com `accepts`, o Copiloto responde no formato v2 (onboarding, sumido e campanha). */
+export const PENDING_REQUEST = JSON.stringify({ version: 1, action: 'followups_pending', accepts: ['onboarding', 'sumido', 'campanha'] })
 
 /** O que uma resposta do `followups_pending` traz, já conferido. */
 export interface ParsedPending {
   items: PendingFollowup[]
   convos: PendingConvo[]
+  /** v0.14.0: campanhas no privado */
+  campaigns: PendingCampaign[]
   invalid: number
   /** v1.2.1 `cancelled_ids` e v2 `stopped`, juntos e sem repetição */
   cancelledIds: string[]
@@ -203,6 +262,7 @@ export function parsePending(body: unknown): ParsedPending | null {
   const v2 = b.version === 2
   const items: PendingFollowup[] = []
   const convos: PendingConvo[] = []
+  const campaigns: PendingCampaign[] = []
   const seen = new Set<string>()
   let invalid = 0
   // o servidor manda no máximo 50; mais que isso, o resto vem na próxima busca
@@ -210,7 +270,8 @@ export function parsePending(body: unknown): ParsedPending | null {
     const type = (raw as { type?: unknown } | null)?.type
     // v1.1 não tem `type`; na v2, um tipo que não conhecemos fica de fora
     const isConvo = v2 && (type === 'onboarding' || type === 'sumido')
-    const f = isConvo ? parseConvo(raw) : !v2 || type === 'avulso' || type === undefined ? parseFollowup(raw) : null
+    const isCampaign = v2 && type === 'campanha'
+    const f = isConvo ? parseConvo(raw) : isCampaign ? parseCampaign(raw) : !v2 || type === 'avulso' || type === undefined ? parseFollowup(raw) : null
     if (!f) {
       invalid++
       continue
@@ -218,10 +279,11 @@ export function parsePending(body: unknown): ParsedPending | null {
     if (seen.has(f.id)) continue
     seen.add(f.id)
     if (isConvo) convos.push(f as PendingConvo)
+    else if (isCampaign) campaigns.push(f as PendingCampaign)
     else items.push(f as PendingFollowup)
   }
   const cancelledIds = [...new Set([...parseCancelled(b.cancelled_ids), ...(v2 ? parseCancelled(b.stopped) : [])])]
-  return { items, convos, invalid, cancelledIds, version: v2 ? 2 : 1 }
+  return { items, convos, campaigns, invalid, cancelledIds, version: v2 ? 2 : 1 }
 }
 
 /** v1.2.1: no máximo 200 ids cancelados por resposta. */

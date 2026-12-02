@@ -191,6 +191,8 @@ export interface CopilotoStatus {
   followupTestUntil: number | null
   /** v0.10.0: conversas de follow-up (onboarding/sumido) em andamento */
   convosActive: number
+  /** v0.14.0 (Adendo v2.2): campanhas no privado que ainda não saíram e o próximo envio já confirmado */
+  campaigns: CampaignQueueStats
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
 }
@@ -538,4 +540,107 @@ export function convoStatusText(s: ConvoStatus): string {
     default:
       return 'Aguardando resposta'
   }
+}
+
+// --- v0.14.0: campanha no privado (Adendo v2.2; o dono do Copiloto chama de "v1.5") ---
+
+/**
+ * Estado local de uma campanha:
+ * - `waiting`: o cartão "Campanha — mensagem pronta" espera o mentor · `approved`: o mentor clicou "Enviar"; sai no
+ *   horário escolhido (ritmo próprio das campanhas) · `sending`: na fila do WhatsApp/saindo (ou de estado desconhecido);
+ * - `sent`: saiu, esperando resposta · `responded`: a pessoa respondeu (relatado; uma resposta nova relata de novo);
+ * - finais: `no_reply` (passaram `end_day` dias sem resposta), `declined` (o mentor recusou), `failed` (conversa não
+ *   encontrada, sem histórico…), `cancelled` (a equipe parou no Copiloto: só local, sem relatório).
+ */
+export type CampaignStatus = 'waiting' | 'approved' | 'sending' | 'sent' | 'responded' | 'no_reply' | 'declined' | 'failed' | 'cancelled'
+
+/** Os estados em que a campanha ainda não saiu (contam como "na fila"). */
+export const CAMPAIGN_UNSENT: ReadonlySet<CampaignStatus> = new Set(['waiting', 'approved', 'sending'])
+/** Os estados que encerram a campanha. */
+export const CAMPAIGN_FINAL: ReadonlySet<CampaignStatus> = new Set(['no_reply', 'declined', 'failed', 'cancelled'])
+
+/** Como a pessoa respondeu ao convite (o `outcome` do `responded`). */
+export type CampaignOutcome = 'accepted' | 'declined' | 'unclear'
+
+export const CAMPAIGN_LIMITS = {
+  /** no máximo um envio de campanha a cada 5 min (no computador todo), além do ritmo de sempre do WhatsApp */
+  gapMs: 5 * 60_000,
+  /** a janela das campanhas, em Brasília (fuso fixo, independente do horário de envio do app): 08:00 até 20:00 */
+  windowStartMin: 8 * 60,
+  windowEndMin: 20 * 60,
+  timeZone: 'America/Sao_Paulo',
+  /** depois das 20:00: o dia seguinte às 08:00 + 1..10 min sorteados */
+  jitterMinMs: 60_000,
+  jitterMaxMs: 10 * 60_000,
+  /** a cada intervalo de 5 min, até 1 min sorteado a mais */
+  gapJitterMs: 60_000,
+  /** `end_day` ausente: 7 dias sem resposta → `no_reply` */
+  defaultEndDays: 7,
+  /** respostas novas continuam sendo relatadas até 30 dias depois do envio */
+  trackMs: 30 * 86_400_000,
+  /** respostas seguidas: espera 1 min de silêncio antes de resumir (uma chamada à IA) */
+  replyDebounceMs: 60_000,
+  summaryChars: 500,
+  textChars: 4000
+} as const
+
+export const CAMPAIGN_REASON = {
+  declined: 'recusado_pelo_mentor',
+  notFound: 'conversa_nao_encontrada',
+  /** a conversa individual existe mas não tem nenhuma mensagem guardada (nunca começar conversa) */
+  noHistory: 'sem_historico'
+} as const
+
+/** A linha de Configurações › Copiloto da Saga. */
+export interface CampaignQueueStats {
+  /** campanhas que ainda não saíram (esperando você, confirmadas ou saindo) */
+  queued: number
+  /** o próximo envio já confirmado (epoch ms); null = nenhum */
+  nextAt: number | null
+}
+
+/** Uma campanha, como a interface vê. */
+export interface CampaignView {
+  id: string
+  jid: string
+  author: string | null
+  createdAt: number
+  status: CampaignStatus
+  /** a mensagem pronta que veio do Copiloto */
+  text: string
+  /** o texto confirmado (o mentor pode ter editado); vai ao Copiloto como `final_text` */
+  finalText: string | null
+  /** nunca sai antes disso (epoch ms) */
+  sendAfter: number
+  /** em `approved`: quando sai (epoch ms) */
+  plannedAt: number | null
+  /** em `sending`: o WhatsApp não confirmou (nunca reenviado) */
+  unknown: boolean
+  sentAt: number | null
+  repliedAt: number | null
+  outcome: CampaignOutcome | null
+  summary: string | null
+  reason: string | null
+  /** o envio anterior não saiu (o motivo); o cartão volta a esperar o "Enviar" */
+  sendError: string | null
+  /** quando vira "sem resposta" (epoch ms), depois de sair */
+  noReplyAt: number | null
+}
+
+export type CampaignAction = { kind: 'send'; text: string } | { kind: 'decline' } | { kind: 'cancel_send' }
+
+export type CampaignActionResult = { ok: true; campaign: CampaignView } | { ok: false; message: string }
+
+/** O `outcome` para o mentor. */
+export function campaignOutcomeText(o: CampaignOutcome | null): string {
+  if (o === 'accepted') return 'topou'
+  if (o === 'declined') return 'recusou'
+  return 'não deu para saber'
+}
+
+/** "Campanhas: 3 na fila, próximo envio às 14:05" */
+export function campaignsLine(c: CampaignQueueStats): string {
+  if (c.nextAt === null) return `Campanhas: ${c.queued} na fila`
+  const d = new Date(c.nextAt)
+  return `Campanhas: ${c.queued} na fila, próximo envio às ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }

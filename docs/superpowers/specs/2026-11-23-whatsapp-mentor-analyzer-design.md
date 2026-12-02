@@ -1095,3 +1095,20 @@ Contrato: Adendo v2 em `2026-11-26-copiloto-integration.md`. O que muda no app:
   enquanto o follow-up anda. Modo de teste (Configurações › Copiloto da Saga): 1 dia = 2 min nos follow-ups recebidos
   com ele ligado, desliga sozinho em 2 h, faixa de aviso; o horário de envio continua valendo (salvo "Forçar envio").
 
+
+## v0.14.0 — campanha no privado (Adendo v2.2 do contrato; "v1.5" do dono do Copiloto)
+
+- **Decisão: regra dos 30 dias na campanha.** A campanha da equipe (texto pronto, ex.: convite para reunião) vai à
+  conversa individual de um mentorado que pode estar parada há meses. Retomar uma conversa que já existe neste
+  computador, com pelo menos uma mensagem guardada (dele ou do mentor), não é "iniciar conversa": por isso, só para o
+  envio de uma campanha confirmada pelo mentor, a regra dos 30 dias é dispensada. Sem conversa local → `failed`
+  `conversa_nao_encontrada`; conversa sem nenhuma mensagem → `failed` `sem_historico`. Mensagens avulsas comuns,
+  follow-ups avulsos e respostas continuam com a regra.
+- **Anti-ban próprio:** nunca antes de `send_after`; no máximo 1 envio de campanha a cada 5 min no computador todo; só
+  das 08:00 às 20:00 em Brasília (fuso fixo; essa janela substitui o horário de envio do app para esses envios); depois
+  das 20:00, dia seguinte às 08:00 + 1..10 min. Todas as outras travas do envio valem (confirmação do mentor, nunca duas
+  vezes, desconhecido nunca reenviado, "digitando…", marcar como lida, ritmo de 30–90 s e tetos por hora/dia, conexão
+  estável, "Pausar tudo").
+- **Depois do envio:** a resposta da pessoa vira `responded` com topou/recusou/incerto e um resumo da IA (sem IA:
+  incerto, sem resumo), de novo a cada resposta nova; `end_day` dias sem resposta → `no_reply`. A IA nunca escreve a
+  resposta: a conversa continua no "Para responder" de sempre.

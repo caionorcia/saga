@@ -11,7 +11,7 @@ import { SEARCH_KINDS, SEARCH_LIMITS, SEARCH_PERIODS } from '../shared/search'
 import { BACKUP_PASSWORD_MAX, BACKUP_PASSWORD_MIN } from '../shared/backup'
 import { DRAFT_ID_RE, SEND_LIMITS } from '../shared/send'
 import { isValidSchedule } from '../shared/sendHours'
-import { CONVO_LIMITS, COPILOTO_URL_MAX, FOLLOWUP_LIMITS, type ConvoAction } from '../shared/copiloto'
+import { CAMPAIGN_LIMITS, CONVO_LIMITS, COPILOTO_URL_MAX, FOLLOWUP_LIMITS, type CampaignAction, type ConvoAction } from '../shared/copiloto'
 import { isMembershipKey } from '../shared/membership'
 
 export interface AppOrigin {
@@ -223,6 +223,15 @@ export function isConvoAction(a: unknown): a is ConvoAction {
   return false
 }
 
+/** v0.14.0: os botões do cartão da campanha. */
+export function isCampaignAction(a: unknown): a is CampaignAction {
+  if (!isObj(a) || !isStr(a.kind)) return false
+  const keys = Object.keys(a)
+  if (a.kind === 'decline' || a.kind === 'cancel_send') return keys.length === 1
+  if (a.kind === 'send') return keys.every((k) => k === 'kind' || k === 'text') && isSendText(a.text) && [...(a.text as string)].length <= CAMPAIGN_LIMITS.textChars
+  return false
+}
+
 /** v0.12.0: "Não enviar este grupo ao Copiloto" — só um grupo (@g.us) e o sim/não. */
 function isExcludeGroup(g: unknown): boolean {
   return (
@@ -351,7 +360,9 @@ const RULES: Record<InvokeMethod, (a: unknown[]) => boolean> = {
   followupDecline: (a) =>
     a.length === 2 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]) && (a[1] === null || (isStr(a[1]) && a[1].length <= FOLLOWUP_LIMITS.reasonChars * 2)),
   listConvos: (a) => a.length === 0,
-  convoAction: (a) => a.length === 2 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]) && isConvoAction(a[1])
+  convoAction: (a) => a.length === 2 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]) && isConvoAction(a[1]),
+  listCampaigns: (a) => a.length === 0,
+  campaignAction: (a) => a.length === 2 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]) && isCampaignAction(a[1])
 }
 
 /** Lança `InvalidIpcArgsError` se os argumentos vindos da interface não tiverem o formato esperado. */

@@ -1,0 +1,471 @@
+/**
+ * Campanha no privado (v0.14.0, Adendo v2.2; o dono do Copiloto chama de "v1.5"). A equipe manda uma mensagem pronta
+ * para a conversa INDIVIDUAL de um mentorado (ex.: um convite para uma reunião); o mentor confirma (ou edita) e recusa
+ * no cartão "Campanha — mensagem pronta". Nada sai sozinho.
+ *
+ * - **Conversa.** A individual cujo telefone (as duas formas do 9º dígito, também por @lid com telefone conhecido) bate
+ *   com `phone_hashes`. Não achou → `failed` `conversa_nao_encontrada`; achou sem nenhuma mensagem guardada (nem dele
+ *   nem do mentor) → `failed` `sem_historico`. Nunca começa uma conversa nova.
+ * - **Sem a regra dos 30 dias** (a conversa pode estar parada há meses), só para o envio desta campanha, numa conversa
+ *   individual daqui com histórico. Todas as outras travas do envio continuam (nunca duas vezes, desconhecido nunca
+ *   reenviado, "digitando…", marcar como lida, ritmo e tetos por hora/dia do WhatsApp, conexão estável, "Pausar tudo").
+ *   O horário de envio do app é trocado pela janela das campanhas (conferida também no "digitando…" e logo antes de
+ *   enviar).
+ * - **Ritmo próprio (contra bloqueio).** Nunca antes de `send_after`. No máximo 1 envio de campanha a cada 5 min (no
+ *   computador todo), só das 08:00 às 20:00 de Brasília (fuso fixo, independente do horário de envio do app); depois das
+ *   20:00, o dia seguinte às 08:00 + 1..10 min. "Enviar" escolhe o horário na hora (a fila de campanhas confirmadas é
+ *   respeitada) e o cartão mostra "sai às HH:MM". Teto do WhatsApp, fila ocupada ou conexão fora: espera.
+ * - **Depois do envio.** Resposta = mensagem da pessoa na conversa depois do envio. A cada resposta nova (depois de 1 min
+ *   de silêncio), a IA diz se topou/recusou/não dá para saber e resume (sem IA: `unclear`, sem resumo) → `responded`,
+ *   de novo a cada resposta nova (até 30 dias depois do envio). Nunca escreve resposta (sem diretrizes, a conversa fica
+ *   com o mentor, no "Para responder" de sempre). `end_day` dias sem resposta → `no_reply`.
+ * - **Parada pela equipe** (`stopped`/`cancelled_ids`, ou relatório `cancelled`): não sai; o cartão fecha.
+ * - Registro: só contagens e estados. Nunca o texto, nomes ou números.
+ */
+import type { Clock } from '../clock'
+import type { MessageRow, Repo } from '../db/repo'
+import type { CampaignRow } from '../db/campaignRepo'
+import type { PendingCampaign } from './followups'
+import { findSentEcho } from '../send/logic'
+import { SEND_ACTIVE } from '../../shared/send'
+import { OUTSIDE_HOURS_REASON } from '../../shared/sendHours'
+import {
+  CAMPAIGN_FINAL,
+  CAMPAIGN_LIMITS,
+  CAMPAIGN_REASON,
+  CAMPAIGN_UNSENT,
+  type CampaignAction,
+  type CampaignActionResult,
+  type CampaignOutcome,
+  type CampaignStatus,
+  type CampaignView
+} from '../../shared/copiloto'
+
+const DAY = 86_400_000
+/** enviado sem o eco: espera ele até 2 min para a hora do envio (como no avulso) */
+const ECHO_WAIT_MS = 2 * 60_000
+const CONTENT_KINDS: ReadonlySet<MessageRow['kind']> = new Set(['text', 'audio', 'other'])
+
+// --- horário de Brasília (fuso fixo) ---
+
+const SP_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: CAMPAIGN_LIMITS.timeZone,
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit'
+})
+
+/** A data e a hora de parede em Brasília. */
+export function spParts(t: number): { y: number; mo: number; d: number; h: number; mi: number; s: number } {
+  const p: Record<string, number> = {}
+  for (const x of SP_FMT.formatToParts(new Date(t))) if (x.type !== 'literal') p[x.type] = Number(x.value)
+  return { y: p.year, mo: p.month, d: p.day, h: p.hour % 24, mi: p.minute, s: p.second }
+}
+
+/** Quanto Brasília está à frente do UTC em `t` (negativo: −3 h). */
+function spOffset(t: number): number {
+  const p = spParts(t)
+  return Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s) - Math.floor(t / 1000) * 1000
+}
+
+/** Minuto do dia (0..1439) em Brasília. */
+export function spMinuteOfDay(t: number): number {
+  const p = spParts(t)
+  return p.h * 60 + p.mi
+}
+
+/** O instante do dia de `t` em Brasília (+ `addDays`) às `minute` horas de parede. */
+export function spAt(t: number, minute: number, addDays = 0): number {
+  const p = spParts(t)
+  const wall = Date.UTC(p.y, p.mo - 1, p.d + addDays, 0, minute)
+  const guess = wall - spOffset(t)
+  // se o fuso mudou entre os dois dias (horário de verão, se um dia voltar), acerta pelo do dia escolhido
+  return wall - spOffset(guess)
+}
+
+const jitter = (rng: () => number, min: number, max: number) => min + Math.round(Math.max(0, Math.min(1, rng())) * (max - min))
+
+/** `t` se estiver dentro da janela das campanhas (08:00–20:00 em Brasília); senão a próxima abertura + 1..10 min. */
+export function campaignWindowAt(t: number, rng: () => number): number {
+  const m = spMinuteOfDay(t)
+  const { windowStartMin: start, windowEndMin: end, jitterMinMs, jitterMaxMs } = CAMPAIGN_LIMITS
+  if (m >= start && m < end) return t
+  return spAt(t, start, m >= end ? 1 : 0) + jitter(rng, jitterMinMs, jitterMaxMs)
+}
+
+/** Dentro da janela das campanhas agora? */
+export function inCampaignWindow(t: number): boolean {
+  const m = spMinuteOfDay(t)
+  return m >= CAMPAIGN_LIMITS.windowStartMin && m < CAMPAIGN_LIMITS.windowEndMin
+}
+
+/**
+ * O horário de uma campanha confirmada: a partir de `base` (agora, nunca antes do `send_after`), pelo menos 5 min (+ até
+ * 1 min sorteado) depois do último já reservado ou posto na fila (`lastRef`), dentro da janela.
+ */
+export function nextCampaignSlot(base: number, lastRef: number | null, rng: () => number): number {
+  const t = lastRef === null ? base : Math.max(base, lastRef + CAMPAIGN_LIMITS.gapMs + jitter(rng, 0, CAMPAIGN_LIMITS.gapJitterMs))
+  return campaignWindowAt(t, rng)
+}
+
+/** Os dias sem resposta até `no_reply`. */
+export const endDaysOf = (c: Pick<CampaignRow, 'endDay'>): number => c.endDay ?? CAMPAIGN_LIMITS.defaultEndDays
+
+/** O item do `followup_update` (só o que o contrato pede). */
+export function campaignReport(
+  c: CampaignRow,
+  status: 'sent' | 'declined' | 'failed' | 'responded' | 'no_reply',
+  extra: { finalText?: string | null; sentAt?: number | null; reason?: string | null } = {}
+): Record<string, unknown> {
+  const iso = (ms: number | null | undefined) => (typeof ms === 'number' ? new Date(ms).toISOString() : null)
+  const base = { id: c.id, status, final_text: extra.finalText ?? null, sent_at: iso(extra.sentAt), reason: extra.reason ?? null }
+  if (status !== 'responded') return base
+  return {
+    ...base,
+    replied_at: iso(c.repliedAt),
+    summary: c.summary ? [...c.summary].slice(0, CAMPAIGN_LIMITS.summaryChars).join('') : null,
+    outcome: c.outcome ?? 'unclear'
+  }
+}
+
+export type CampaignDispatch = { ok: true; sendId: number } | { ok: false; code: string; message: string }
+
+export interface CampaignEngineDeps {
+  repo: Repo
+  clock: Clock
+  rng: () => number
+  /** a integração ligada, sem código recusado */
+  active(): boolean
+  /** conversa individual daqui com pelo menos uma mensagem guardada (a regra dos 30 dias não vale para ela) */
+  eligible(jid: string): { ok: true } | { ok: false; reason: string }
+  /** WhatsApp conectado e estável, sem "Pausar tudo" */
+  ready(): boolean
+  /** algum envio na fila ou saindo */
+  busy(): boolean
+  /** quando o limitador do WhatsApp (ritmo e tetos por hora/dia) libera o próximo envio */
+  limiterAt(now: number): number
+  /** a confirmação e a fila da mensagem avulsa (o serviço) */
+  dispatch(c: CampaignRow & { jid: string }, text: string): CampaignDispatch
+  cancelSend(sendId: number): boolean
+  /** a IA (corrente, limitador e teto das sugestões); lança se não deu */
+  classify(invite: string, replies: string[]): Promise<{ outcome: CampaignOutcome; summary: string | null }>
+  diag(kind: string, detail: string): void
+  /** os cartões mudaram */
+  changed(): void
+  /** há relatório novo: a fila do Copiloto roda */
+  kick(): void
+}
+
+export class CampaignEngine {
+  /** uma classificação por vez */
+  private classifying = false
+
+  constructor(private readonly deps: CampaignEngineDeps) {}
+
+  // --- entrega (followups_pending v2) ---
+
+  /** Guarda uma campanha nova (dedupe pelo id). Sem conversa ou sem histórico: `failed` na hora. */
+  deliver(p: PendingCampaign, jid: string | null): 'new' | null {
+    const { repo } = this.deps
+    if (repo.campaigns.has(p.id)) return null
+    if (!jid) return this.failNew(p, null, CAMPAIGN_REASON.notFound)
+    const el = this.deps.eligible(jid)
+    if (!el.ok) return this.failNew(p, jid, el.reason)
+    if (!repo.campaigns.insert(p, jid, 'waiting')) return null
+    const mode = p.sendModeRaw === null || p.sendModeRaw === 'confirm' ? '' : ' modo_como_confirmacao'
+    this.deps.diag('copiloto_campaign', `nova${p.sendAfter > this.deps.clock.now() ? ' com_horario' : ''}${mode}`)
+    return 'new'
+  }
+
+  private failNew(p: PendingCampaign, jid: string | null, reason: string): 'new' | null {
+    if (!this.deps.repo.campaigns.insert(p, jid, 'failed', reason)) return null
+    this.report(this.deps.repo.campaigns.get(p.id)!, 'failed', { reason })
+    this.deps.diag('copiloto_campaign', `falhou ${reason}`)
+    return 'new'
+  }
+
+  /**
+   * A equipe parou no Copiloto (`stopped`, `cancelled_ids`, relatório `cancelled`): não sai; o cartão fecha. Um envio
+   * que só está na fila é cancelado; um que já começou (digitando/enviando/desconhecido) segue e o relatório conta.
+   * Depois de enviada, para de acompanhar as respostas.
+   */
+  stop(id: string): boolean {
+    const { repo } = this.deps
+    const c = repo.campaigns.get(id)
+    if (!c || CAMPAIGN_FINAL.has(c.status)) return false
+    if (c.status === 'sending') {
+      const s = c.sendId !== null ? repo.sends.get(c.sendId) : null
+      // já começou (ou terminou e ainda não foi conferido): o relatório conta o que aconteceu; a próxima parada fecha
+      if (s && (s.status !== 'queued' || !this.deps.cancelSend(s.id))) return false
+    }
+    const ok = repo.campaigns.patch(id, { status: 'cancelled', reason: 'parado_pela_equipe', plannedAt: null }, [c.status])
+    if (ok) {
+      this.deps.diag('copiloto_campaign', `parada pela equipe (estava ${c.status})`)
+      this.deps.changed()
+    }
+    return ok
+  }
+
+  /** O Copiloto respondeu a um relatório: `cancelled` para; `duplicate` antes do envio também (lá já é final). */
+  onReportResult(id: string, result: string): void {
+    const c = this.deps.repo.campaigns.get(id)
+    if (!c) return
+    if (result === 'cancelled' || (result === 'duplicate' && CAMPAIGN_UNSENT.has(c.status))) this.stop(id)
+  }
+
+  // --- a volta (a cada 15 s, mensagem nova, envio que mudou) ---
+
+  async tick(): Promise<void> {
+    if (!this.deps.active()) return
+    const job = this.advance()
+    this.dispatchApproved()
+    if (!job || this.classifying) return
+    this.classifying = true
+    try {
+      await this.runClassify(job.c, job.replies)
+    } finally {
+      this.classifying = false
+    }
+  }
+
+  /** As respostas da pessoa depois do envio (só conteúdo; na conversa individual, só ela escreve além do mentor). */
+  private repliesOf(c: CampaignRow & { jid: string }): MessageRow[] {
+    if (c.sentAt === null) return []
+    const sentAt = c.sentAt
+    return this.deps.repo.listMessages(c.jid, 300).filter((m) => !m.fromMe && CONTENT_KINDS.has(m.kind) && m.ts > sentAt)
+  }
+
+  /** A parte sem rede: confere envios, respostas e prazos; devolve a campanha cuja resposta nova vai à IA (se há). */
+  private advance(): { c: CampaignRow & { jid: string }; replies: MessageRow[] } | null {
+    const { repo, clock } = this.deps
+    let job: { c: CampaignRow & { jid: string }; replies: MessageRow[] } | null = null
+    let changed = false
+    for (const c0 of repo.campaigns.listActive(CAMPAIGN_LIMITS.trackMs)) {
+      let c: (CampaignRow & { jid: string }) | null = c0
+      if (c.status === 'sending') {
+        if (!this.reconcileSend(c)) continue
+        changed = true
+        c = repo.campaigns.get(c.id) as (CampaignRow & { jid: string }) | null
+        if (!c || c.status !== 'sent') continue
+      }
+      if (c.status !== 'sent' && c.status !== 'responded') continue
+      const now = clock.now()
+      const replies = this.repliesOf(c)
+      const newest = replies[replies.length - 1] ?? null
+      if (newest && newest.ts > c.handledTs) {
+        // respostas seguidas: 1 min de silêncio antes de resumir (uma chamada só)
+        if (now - newest.ts < CAMPAIGN_LIMITS.replyDebounceMs || job || this.classifying) continue
+        job = { c, replies }
+        continue
+      }
+      if (c.status === 'sent' && !newest && c.sentAt !== null && now >= c.sentAt + endDaysOf(c) * DAY) {
+        if (repo.campaigns.patch(c.id, { status: 'no_reply' }, ['sent'])) {
+          this.report(repo.campaigns.get(c.id)!, 'no_reply')
+          this.deps.diag('copiloto_campaign', `sem resposta em ${endDaysOf(c)} dia(s)`)
+          changed = true
+        }
+      }
+    }
+    if (changed) this.deps.changed()
+    return job
+  }
+
+  /** Confere o envio: saiu (eco ou 2 min) → `sent` e relatório; não saiu → o cartão volta a esperar o mentor. */
+  private reconcileSend(c: CampaignRow & { jid: string }): boolean {
+    const { repo, clock } = this.deps
+    if (c.sendId === null) return repo.campaigns.patch(c.id, { status: 'waiting', sendError: 'não chegou a enviar', plannedAt: null }, ['sending'])
+    const s = repo.sends.get(c.sendId)
+    if (!s) return repo.campaigns.patch(c.id, { status: 'waiting', sendId: null, sendError: 'não chegou a enviar', plannedAt: null }, ['sending'])
+    if (s.status === 'sent') {
+      const now = clock.now()
+      const echo = findSentEcho(s.msgIds, (id) => repo.getMessage(id))
+      const sentAt = echo?.ts ?? (now - (s.sentAt ?? now) >= ECHO_WAIT_MS ? s.sentAt : null)
+      if (sentAt === null) return false
+      // o texto que saiu (o do envio; o mentor pode ter editado)
+      if (!repo.campaigns.patch(c.id, { status: 'sent', sentAt, finalText: s.text, plannedAt: null, sendError: null, handledTs: sentAt }, ['sending'])) return false
+      this.report(repo.campaigns.get(c.id)!, 'sent', { finalText: s.text, sentAt })
+      this.deps.diag('copiloto_campaign', `send #${s.id} enviada`)
+      return true
+    }
+    if (s.status === 'unknown' || SEND_ACTIVE.has(s.status)) return false
+    // a janela fechou no meio do "digitando…" (nada saiu): continua confirmada, para a próxima abertura
+    if (s.status === 'expired' && s.error === OUTSIDE_HOURS_REASON) {
+      return repo.campaigns.patch(c.id, { status: 'approved', sendId: null, plannedAt: this.slotFor(c.id, clock.now()) }, ['sending'])
+    }
+    return repo.campaigns.patch(c.id, { status: 'waiting', sendId: null, plannedAt: null, sendError: s.error ?? 'não chegou a enviar' }, ['sending'])
+  }
+
+  /**
+   * As confirmadas cujo horário chegou: no máximo uma por volta e uma a cada 5 min (no computador todo), só dentro da
+   * janela das campanhas e com o WhatsApp livre (conexão, fila, ritmo e tetos); senão esperam (o horário é refeito se a
+   * janela fechou).
+   */
+  private dispatchApproved(): void {
+    const { repo, clock } = this.deps
+    let changed = false
+    const approved = repo.campaigns
+      .listActive(CAMPAIGN_LIMITS.trackMs)
+      .filter((c) => c.status === 'approved')
+      .sort((a, b) => (a.plannedAt ?? 0) - (b.plannedAt ?? 0))
+    let sent = false
+    for (const c of approved) {
+      const now = clock.now()
+      if (c.plannedAt === null || !c.finalText) {
+        repo.campaigns.patch(c.id, { plannedAt: this.slotFor(c.id, Math.max(now, c.sendAfter)) }, ['approved'])
+        changed = true
+        continue
+      }
+      if (c.plannedAt > now || now < c.sendAfter) continue
+      if (!inCampaignWindow(now)) {
+        // a janela fechou com ela esperando: o próximo dia, na fila das outras
+        repo.campaigns.patch(c.id, { plannedAt: this.slotFor(c.id, now) }, ['approved'])
+        this.deps.diag('copiloto_campaign', 'fora da janela das campanhas: fica para a próxima')
+        changed = true
+        continue
+      }
+      const last = repo.campaigns.lastDispatchAt()
+      if (sent || (last !== null && now < last + CAMPAIGN_LIMITS.gapMs)) continue
+      if (!this.deps.ready() || this.deps.busy() || this.deps.limiterAt(now) > now) continue
+      const r = this.deps.dispatch(c, c.finalText)
+      if (r.ok) {
+        repo.campaigns.patch(c.id, { status: 'sending', sendId: r.sendId, dispatchedAt: now, sendError: null }, ['approved'])
+        sent = true
+      } else if (r.code === 'outside_hours') {
+        // a janela fechou entre a conferência e a confirmação: a próxima abertura, na fila das outras
+        repo.campaigns.patch(c.id, { plannedAt: this.slotFor(c.id, now) }, ['approved'])
+      } else if (r.code !== 'offline' && r.code !== 'in_flight' && r.code !== 'disabled') {
+        repo.campaigns.patch(c.id, { status: 'waiting', plannedAt: null, sendError: r.message }, ['approved'])
+        this.deps.diag('copiloto_campaign', `envio recusado (${r.code}): volta para a confirmação`)
+      }
+      changed = true
+    }
+    if (changed) this.deps.changed()
+  }
+
+  /** O próximo horário livre na fila das campanhas, a partir de `base`. */
+  private slotFor(id: string, base: number): number {
+    const { repo, rng } = this.deps
+    const refs = [repo.campaigns.lastPlannedAt(id), repo.campaigns.lastDispatchAt()].filter((x): x is number => x !== null)
+    return nextCampaignSlot(base, refs.length ? Math.max(...refs) : null, rng)
+  }
+
+  private async runClassify(c: CampaignRow & { jid: string }, replies: MessageRow[]): Promise<void> {
+    const { repo } = this.deps
+    const newest = replies[replies.length - 1]
+    const texts = replies.map((m) => (m.kind === 'text' ? m.text : m.kind === 'audio' && m.transcriptStatus === 'done' ? m.transcript : null) ?? (m.kind === 'audio' ? '[áudio]' : '[mídia]'))
+    let outcome: CampaignOutcome = 'unclear'
+    let summary: string | null = null
+    try {
+      const out = await this.deps.classify(c.finalText ?? c.text, texts)
+      outcome = out.outcome
+      summary = out.summary
+    } catch (e) {
+      // sem IA (sem chave, teto, erro): relata mesmo assim, sem inventar nada
+      this.deps.diag('copiloto_campaign', `IA indisponível (${e instanceof Error ? e.name : 'erro'}): resultado incerto`)
+    }
+    const cur = repo.campaigns.get(c.id)
+    // mudou enquanto a IA pensava (parada pela equipe, outra resposta já tratada): descarta
+    if (!cur || (cur.status !== 'sent' && cur.status !== 'responded') || cur.handledTs >= newest.ts) return
+    if (!repo.campaigns.patch(c.id, { status: 'responded', repliedAt: newest.ts, handledTs: newest.ts, outcome, summary }, ['sent', 'responded'])) return
+    this.report(repo.campaigns.get(c.id)!, 'responded')
+    this.deps.diag('copiloto_campaign', `respondeu resultado=${outcome} respostas=${replies.length}`)
+    this.deps.changed()
+  }
+
+  private report(c: CampaignRow, status: 'sent' | 'declined' | 'failed' | 'responded' | 'no_reply', extra: { finalText?: string | null; sentAt?: number | null; reason?: string | null } = {}): void {
+    this.deps.repo.convos.addReport(c.id, status, campaignReport(c, status, extra))
+    this.deps.kick()
+  }
+
+  // --- botões do cartão ---
+
+  action(id: string, a: CampaignAction): CampaignActionResult {
+    const r = this.applyAction(id, a)
+    if (typeof r === 'string') return { ok: false, message: r }
+    this.deps.changed()
+    const v = this.view(id)
+    return v ? { ok: true, campaign: v } : { ok: false, message: 'Campanha não encontrada.' }
+  }
+
+  private applyAction(id: string, a: CampaignAction): true | string {
+    const { repo, clock } = this.deps
+    const c = repo.campaigns.get(id)
+    if (!c || !c.jid) return 'Campanha não encontrada.'
+    if (!CAMPAIGN_UNSENT.has(c.status)) return 'Esta campanha já foi enviada ou encerrada.'
+    switch (a.kind) {
+      case 'send': {
+        if (c.status !== 'waiting') return 'Esta campanha já está na fila.'
+        const text = a.text.trim()
+        if (!text) return 'Escreva a mensagem antes de enviar.'
+        if ([...text].length > CAMPAIGN_LIMITS.textChars) return 'Mensagem longa demais.'
+        // nunca antes do send_after; a fila das campanhas (1 a cada 5 min, 08:00–20:00 em Brasília) escolhe o horário
+        const at = this.slotFor(id, Math.max(clock.now(), c.sendAfter))
+        if (!repo.campaigns.patch(id, { status: 'approved', finalText: text, plannedAt: at, sendError: null }, ['waiting'])) return 'Esta campanha mudou. Confira o cartão de novo.'
+        this.deps.diag('copiloto_campaign', `confirmada pelo mentor${text === c.text ? '' : ' (editada)'}`)
+        return true
+      }
+      case 'cancel_send': {
+        if (c.status === 'approved') return repo.campaigns.patch(id, { status: 'waiting', plannedAt: null }, ['approved']) || 'Não dá mais para cancelar.'
+        if (c.status === 'sending' && c.sendId !== null && this.deps.cancelSend(c.sendId)) {
+          return repo.campaigns.patch(id, { status: 'waiting', sendId: null, plannedAt: null }, ['sending']) || 'Não dá mais para cancelar.'
+        }
+        return 'Não dá mais para cancelar: o envio já começou.'
+      }
+      case 'decline': {
+        if (c.status === 'sending') {
+          const s = c.sendId !== null ? repo.sends.get(c.sendId) : null
+          if (s && (s.status !== 'queued' || !this.deps.cancelSend(s.id))) return 'Não dá mais para recusar: o envio já começou.'
+        }
+        if (!repo.campaigns.patch(id, { status: 'declined', reason: CAMPAIGN_REASON.declined, plannedAt: null }, [c.status])) return 'Esta campanha mudou. Confira o cartão de novo.'
+        this.report(repo.campaigns.get(id)!, 'declined', { reason: CAMPAIGN_REASON.declined })
+        this.deps.diag('copiloto_campaign', 'recusada pelo mentor')
+        return true
+      }
+    }
+  }
+
+  // --- interface ---
+
+  view(id: string): CampaignView | null {
+    const c = this.deps.repo.campaigns.get(id)
+    return c?.jid ? this.toView(c as CampaignRow & { jid: string }) : null
+  }
+
+  list(recentMs: number): CampaignView[] {
+    return this.deps.repo.campaigns.listVisible(CAMPAIGN_LIMITS.trackMs, recentMs).map((c) => this.toView(c))
+  }
+
+  private toView(c: CampaignRow & { jid: string }): CampaignView {
+    const s = c.status === 'sending' && c.sendId !== null ? this.deps.repo.sends.get(c.sendId) : null
+    const status: CampaignStatus = c.status
+    return {
+      id: c.id,
+      jid: c.jid,
+      author: c.author,
+      createdAt: c.createdAt,
+      status,
+      text: c.text,
+      finalText: c.finalText,
+      sendAfter: c.sendAfter,
+      plannedAt: c.status === 'approved' ? c.plannedAt : null,
+      unknown: s?.status === 'unknown',
+      sentAt: c.sentAt,
+      repliedAt: c.repliedAt,
+      outcome: c.outcome,
+      summary: c.summary,
+      reason: c.reason,
+      sendError: c.status === 'waiting' ? c.sendError : null,
+      noReplyAt: c.status === 'sent' && c.sentAt !== null ? c.sentAt + endDaysOf(c) * DAY : null
+    }
+  }
+
+  /** Este envio é o de uma campanha saindo? (a regra dos 30 dias não vale para ele, se a conversa tem histórico) */
+  isCampaignSend(sendId: number): boolean {
+    const c = this.deps.repo.campaigns.bySendId(sendId)
+    return !!c && c.status === 'sending'
+  }
+}

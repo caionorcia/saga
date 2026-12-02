@@ -1,0 +1,65 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Suggestions } from '../../src/renderer/src/components/Suggestions'
+import { campaignStatusText } from '../../src/renderer/src/components/Followups'
+import { createFakeSaga, type FakeControl, type FakeOptions } from '../../src/renderer/src/dev/fakeSaga'
+import type { CampaignView } from '../../src/shared/copiloto'
+
+const JID = '5547999998888@s.whatsapp.net'
+const ID = '3b2a1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d'
+
+function install(o: FakeOptions = {}): FakeControl {
+  try {
+    localStorage.clear()
+  } catch {
+    // sem armazenamento
+  }
+  const ctl = createFakeSaga({ sendAutoAdvance: false, followups: false, ...o })
+  window.saga = ctl.api
+  return ctl
+}
+const calls = (ctl: FakeControl, m: string) => ctl.calls.filter((c) => c.method === m)
+
+afterEach(cleanup)
+
+describe('Campanha no privado (v0.14.0)', () => {
+  it('cartão "Campanha — mensagem pronta": texto editável; nada sai sozinho; "Enviar" manda o editado e mostra "sai às"', async () => {
+    const ctl = install({ campaign: true })
+    render(<Suggestions jid={JID} />)
+    const card = await screen.findByRole('group', { name: 'Campanha — mensagem pronta' })
+    expect(within(card).getByText(/por Equipe Saga · Marina/)).toBeTruthy()
+    expect(within(card).getByRole('button', { name: 'Recusar' })).toBeTruthy()
+    expect(calls(ctl, 'campaignAction')).toHaveLength(0)
+    const box = within(card).getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Oi! Bora marcar?' } })
+    await act(async () => {
+      fireEvent.click(within(card).getByRole('button', { name: 'Enviar' }))
+    })
+    expect(calls(ctl, 'campaignAction')[0].args).toEqual([ID, { kind: 'send', text: 'Oi! Bora marcar?' }])
+    expect(await within(card).findByText(/Na fila ✓ Sai às \d\d:\d\d/)).toBeTruthy()
+    expect(within(card).getByRole('button', { name: 'Cancelar envio' })).toBeTruthy()
+  })
+
+  it('"Recusar" vai ao Copiloto e o cartão vira uma linha', async () => {
+    const ctl = install({ campaign: true })
+    render(<Suggestions jid={JID} />)
+    const card = await screen.findByRole('group', { name: 'Campanha — mensagem pronta' })
+    await act(async () => {
+      fireEvent.click(within(card).getByRole('button', { name: 'Recusar' }))
+    })
+    expect(calls(ctl, 'campaignAction')[0].args).toEqual([ID, { kind: 'decline' }])
+    expect((await screen.findByRole('status', { name: 'Campanha' })).textContent).toMatch(/recusada por você/)
+  })
+
+  it('a linha de situação: pendente até, na fila, enviada, respondeu com o resultado, sem resposta', () => {
+    const now = new Date(2026, 11, 2, 12, 0).getTime()
+    const base = { status: 'waiting', sendAfter: now + 2 * 3_600_000, plannedAt: null, sentAt: null, repliedAt: null, outcome: null, noReplyAt: null, unknown: false, reason: null } as unknown as CampaignView
+    expect(campaignStatusText(base, now)).toBe('pendente até hoje às 14:00')
+    expect(campaignStatusText({ ...base, status: 'approved', plannedAt: now + 5 * 60_000 }, now)).toBe('na fila, sai hoje às 12:05')
+    expect(campaignStatusText({ ...base, status: 'sent', sentAt: now - 60_000, noReplyAt: now + 86_400_000 }, now)).toBe('enviada hoje às 11:59 · aguardando resposta até amanhã às 12:00')
+    expect(campaignStatusText({ ...base, status: 'responded', repliedAt: now - 60_000, outcome: 'accepted' }, now)).toBe('respondeu hoje às 11:59 · topou')
+    expect(campaignStatusText({ ...base, status: 'responded', repliedAt: now, outcome: 'unclear' }, now)).toMatch(/não deu para saber/)
+    expect(campaignStatusText({ ...base, status: 'no_reply' }, now)).toBe('sem resposta')
+  })
+})

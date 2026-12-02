@@ -230,7 +230,9 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
     followupOpen: (id) => service.followupOpen(String(id)),
     followupDecline: (id, reason) => service.followupDecline(String(id), reason === null ? null : String(reason)),
     listConvos: () => service.listConvos(),
-    convoAction: (id, action) => service.convoAction(String(id), sanitizeConvoAction(action))
+    convoAction: (id, action) => service.convoAction(String(id), sanitizeConvoAction(action)),
+    listCampaigns: () => service.listCampaigns(),
+    campaignAction: (id, action) => service.campaignAction(String(id), action.kind === 'send' ? { kind: 'send', text: String(action.text) } : { kind: action.kind })
   }
 
   for (const m of INVOKE_METHODS) {

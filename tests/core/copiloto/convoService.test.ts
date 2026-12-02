@@ -247,7 +247,7 @@ describe('follow-ups de conversa no serviço (v0.10.0, contrato v2)', () => {
   it('a busca manda accepts e guarda o sumido; dia 0 no horário → uma chamada à IA, rascunho "tentativa 1 de 4"; sem nova chamada enquanto ele espera', async () => {
     await startOpen()
     await deliver([sumido()])
-    expect(pendingBodies[0]).toEqual({ version: 1, action: 'followups_pending', accepts: ['onboarding', 'sumido'] })
+    expect(pendingBodies[0]).toEqual({ version: 1, action: 'followups_pending', accepts: ['onboarding', 'sumido', 'campanha'] })
     expect(convo()).toMatchObject({ status: 'active', jid: G, day0At: expect.any(Number), slot: 0, attempts: 0 })
     await drain(30_000)
     expect(llmCalls).toHaveLength(1)

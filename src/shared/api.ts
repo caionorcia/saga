@@ -21,7 +21,7 @@ import type {
 import type { PrepareSendInput, PrepareSendResult, SendAvulsaInput, SendKind, SendOptions, SendPreview, SendReplyInput, SendReplyResult, SendStatus, SendView } from './send'
 import type { SendHoursInfo, SendSchedule } from './sendHours'
 import type { MembershipCheckResult, MembershipGroupOption, MembershipKey, MembershipView } from './membership'
-import type { CopilotoCodeResult, CopilotoPatch, CopilotoRepairResult, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView } from './copiloto'
+import type { CopilotoCodeResult, CopilotoPatch, CopilotoRepairResult, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView, CampaignAction, CampaignActionResult, CampaignView } from './copiloto'
 import type { AlertQuality, ExportFeedbackOptions, ExportFeedbackResult, RateReason, ReplyDecision, ReplyReason } from './feedback'
 
 export type { ConnState, QueueStats, Provider, TranscriberKind, KeyKind, ContactKind, AlertKind, ThemePref }
@@ -33,7 +33,7 @@ export type { SearchFilters, SearchResult, SearchSummaryResult }
 export type { AutoBackupPatch, BackupExportOptions, BackupExportResult, BackupOpenResult, BackupRestoreMode, BackupRestoreResult, BackupStatus }
 export type { PrepareSendInput, PrepareSendResult, SendAvulsaInput, SendKind, SendOptions, SendPreview, SendReplyInput, SendReplyResult, SendStatus, SendView }
 export type { SendHoursInfo, SendSchedule }
-export type { CopilotoCodeResult, CopilotoPatch, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView }
+export type { CopilotoCodeResult, CopilotoPatch, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView, CampaignAction, CampaignActionResult, CampaignView }
 export { ALERT_KINDS }
 
 /** Valores aceitos pelo filtro de `listContacts`. */
@@ -402,6 +402,12 @@ export interface SagaApi {
   listConvos(): Promise<ConvoView[]>
   /** um botão do cartão (Enviar, Pular, Encerrar, Reunião marcada, pendência cumprida…) */
   convoAction(id: string, action: ConvoAction): Promise<ConvoActionResult>
+
+  // --- v0.14.0: campanhas no privado (mensagem pronta; o mentor confirma, edita ou recusa) ---
+  /** as campanhas que andam (e, por algumas horas, as encerradas); avisos em `onFollowupsChanged` */
+  listCampaigns(): Promise<CampaignView[]>
+  /** um botão do cartão (Enviar, Recusar, Cancelar envio) */
+  campaignAction(id: string, action: CampaignAction): Promise<CampaignActionResult>
 }
 
 /** Métodos chamados por `ipcRenderer.invoke('saga:<nome>')`. */
@@ -477,7 +483,9 @@ export const INVOKE_METHODS = [
   'followupOpen',
   'followupDecline',
   'listConvos',
-  'convoAction'
+  'convoAction',
+  'listCampaigns',
+  'campaignAction'
 ] as const satisfies ReadonlyArray<keyof SagaApi>
 
 export type InvokeMethod = (typeof INVOKE_METHODS)[number]

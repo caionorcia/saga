@@ -26,7 +26,7 @@ import type {
 } from '../../../shared/api'
 import { NOT_CONFIRMED_TEXT, SEND_LIMITS, SEND_REFUSAL_TEXT } from '../../../shared/send'
 import { MEMBERSHIP_LIMITS, MEMBERSHIP_SLOTS, MEMBERSHIP_TEXT, type MembershipGroupOption, type MembershipSlotView } from '../../../shared/membership'
-import { COPILOTO_TEXT, CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, FOLLOWUP_TEXT, isCopilotoUrl, type ConvoView, type CopilotoStatus, type FollowupView } from '../../../shared/copiloto'
+import { COPILOTO_TEXT, CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, FOLLOWUP_TEXT, isCopilotoUrl, type CampaignView, type ConvoView, type CopilotoStatus, type FollowupView } from '../../../shared/copiloto'
 
 export const DEFAULT_STATE: AppState = {
   conn: 'open',
@@ -106,6 +106,8 @@ export interface FakeOptions {
    * `needs` = o mentorado respondeu pedindo algo que só o mentor decide ("Precisa de você"); padrão: nenhum
    */
   convo?: 'draft' | 'needs'
+  /** v0.14.0: uma campanha no privado esperando o "Enviar" na primeira conversa individual; padrão: nenhuma */
+  campaign?: boolean
   /** v0.11.0: Copiloto ligado com três grupos da mentoria escolhidos e o resultado da conferência de hoje; padrão: nenhum */
   membership?: boolean
   /** v0.12.0: Copiloto ligado com um grupo tirado do Copiloto à mão; padrão: nenhum */
@@ -329,6 +331,30 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       f.auto = copiloto.autoFollowups && copiloto.enabled && autoMarked.has(f.id) && f.status === 'waiting' ? { state: 'scheduled', at: autoAt, wait: null, canCancel: true } : null
     }
   }
+  /** v0.14.0: campanha no privado de exemplo (texto fictício) */
+  const campaigns: CampaignView[] = opts.campaign
+    ? [
+        {
+          id: '3b2a1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d',
+          jid: '5547999998888@s.whatsapp.net',
+          author: 'Equipe Saga · Marina',
+          createdAt: now - 2 * 3_600_000,
+          status: 'waiting',
+          text: 'Oi! Tudo bem? Estamos chamando quem está com o ciclo vencido para uma conversa rápida. Podemos marcar uma reunião para te mostrar as novidades?',
+          finalText: null,
+          sendAfter: now - 3_600_000,
+          plannedAt: null,
+          unknown: false,
+          sentAt: null,
+          repliedAt: null,
+          outcome: null,
+          summary: null,
+          reason: null,
+          sendError: null,
+          noReplyAt: null
+        }
+      ]
+    : []
   /** v0.10.0: follow-up de conversa de exemplo (textos fictícios; o link é de exemplo) */
   const convos: ConvoView[] = []
   if (opts.convo) {
@@ -590,6 +616,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     searches: { today: 0, lastAt: null },
     followupTestUntil: null,
     convosActive: 0,
+    campaigns: { queued: 0, nextAt: null },
     membership: { slots: MEMBERSHIP_SLOTS.map((s) => ({ key: s.key, label: s.label, jid: null, name: null, last: null })), lastAttemptAt: null, lastProblem: null, manualAvailableAt: null }
   }
   /** v0.11.0: grupos e comunidades de exemplo (nomes fictícios) para a conferência dos grupos da mentoria */
@@ -626,6 +653,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, lastSentAt: now - 60_000, searches: { today: 3, lastAt: now - 12 * 60_000 } })
   }
   if (opts.convo) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, convosActive: 1 })
+  if (opts.campaign) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, campaigns: { queued: 1, nextAt: null } })
   if (opts.autoFollowups) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, autoFollowups: true })
   applyAuto()
 
@@ -1149,6 +1177,25 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       notifyFollowups()
       return { ok: true, convo: { ...c } }
     },
+    listCampaigns: async () => campaigns.map((c) => ({ ...c })),
+    campaignAction: async (id, a) => {
+      record('campaignAction', [id, a], undefined)
+      const c = campaigns.find((x) => x.id === id)
+      if (!c) return { ok: false, message: 'Campanha não encontrada.' }
+      if (a.kind === 'send' && c.status === 'waiting') {
+        const at = Math.max(Date.now(), c.sendAfter) + 5 * 60_000
+        Object.assign(c, { status: 'approved', finalText: a.text, plannedAt: at })
+        copiloto.campaigns = { queued: 1, nextAt: at }
+      } else if (a.kind === 'cancel_send' && c.status === 'approved') {
+        Object.assign(c, { status: 'waiting', plannedAt: null })
+        copiloto.campaigns = { queued: 1, nextAt: null }
+      } else if (a.kind === 'decline') {
+        Object.assign(c, { status: 'declined', reason: 'recusado_pelo_mentor', plannedAt: null })
+        copiloto.campaigns = { queued: 0, nextAt: null }
+      } else return { ok: false, message: 'Esta campanha já foi enviada ou encerrada.' }
+      notifyFollowups()
+      return { ok: true, campaign: { ...c } }
+    },
     listFollowups: async () => followups.filter((f) => f.status !== 'declined' && f.status !== 'cancelled').map((f) => ({ ...f })),
     followupOpen: async (id) => {
       record('followupOpen', [id], undefined)
@@ -1233,6 +1280,7 @@ declare global {
  * `?theme=dark|light|system` escolhe o tema salvo e `?hours=outside` põe o relógio do horário de envio fora dele.
  * `?auto=1` (v0.8.0) liga o envio automático dos follow-ups do Copiloto (o da conversa individual aparece agendado).
  * `?old=1` (v0.9.0) põe histórico antigo (com um áudio para "Transcrever") e o Copiloto ligado com pesquisas.
+ * `?campaign=1` (v0.14.0) põe uma campanha no privado esperando o "Enviar" na primeira conversa individual.
  * `?convo=draft|needs` (v0.10.0) põe um follow-up de sumido no grupo de exemplo (rascunho da tentativa 2, ou "Precisa de você").
  */
 export async function installFakeSaga(): Promise<void> {
@@ -1251,7 +1299,7 @@ export async function installFakeSaga(): Promise<void> {
   if (patch.conn === 'waiting_retry' && patch.retryAt === undefined) patch.retryAt = Date.now() + 2 * 60_000
   const t = params.get('theme')
   const theme = t === 'light' || t === 'dark' || t === 'system' ? t : undefined
-  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
+  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', campaign: params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
   window.saga = ctl.api
   window.__sagaFake = ctl
 }

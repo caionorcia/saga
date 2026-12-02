@@ -133,6 +133,11 @@ export interface WhatsAppClientDeps {
    * mentorado, grupo de que o mentor participa e com mensagens dele guardadas). Todas as outras travas continuam.
    */
   recentContactExempt?: (s: SendRow) => boolean
+  /**
+   * v0.14.0: o envio tem uma janela própria no lugar do horário de envio do app (a campanha no privado: 08:00–20:00 em
+   * Brasília). `true`/`false` = dentro/fora dela agora; null = vale o horário de envio do app.
+   */
+  ownSendWindow?: (s: SendRow) => boolean | null
 }
 
 /** outro envio ainda em andamento: este espera 15 s, sem gastar tentativa (o envio expira se passar de 10 min na fila) */
@@ -1774,7 +1779,13 @@ export class WhatsAppClient extends EventEmitter {
     if (clock.now() - s.queuedAt > SEND_LIMITS.queuedMaxMs) return expire(['queued'], 'mais de 10 min na fila')
     // fora do horário de envio (sem "Forçar envio"): expira, nunca espera para sair depois
     const outsideHours = (from: Array<'queued' | 'typing'>) => {
-      if (s.forced || isWithinSendHours(this.sendOptions().schedule, clock.now())) return false
+      let own: boolean | null = null
+      try {
+        own = this.deps.ownSendWindow?.(s) ?? null
+      } catch {
+        own = false
+      }
+      if (s.forced || (own === null ? isWithinSendHours(this.sendOptions().schedule, clock.now()) : own)) return false
       this.diag('send_outside_hours', `${tag} ${from[0] === 'typing' ? 'antes de enviar' : 'antes do "digitando"'}`)
       expire(from, OUTSIDE_HOURS_REASON)
       return true

@@ -496,6 +496,19 @@ Como funciona na tela:
 
 Só os follow-ups recebidos com o modo de teste ligado andam rápido; os de mentorados de verdade seguem os dias normais.
 
+#### Campanhas no privado (versão 0.14.0)
+
+A equipe também pode mandar pelo Copiloto uma **campanha**: a mesma mensagem pronta (por exemplo, um convite para uma reunião) para vários mentorados, cada um na **conversa individual** dele. Funciona assim:
+
+- Na conversa do mentorado, no topo da coluna das sugestões, aparece o cartão **📣 Campanha — mensagem pronta**, com quem escreveu e o texto. Você pode editar à vontade.
+- **Nada sai sem o seu clique.** **Enviar** coloca a mensagem na fila das campanhas e mostra **"Na fila ✓ Sai às 14:05"**. **Recusar** não envia (a equipe vê que você recusou). Enquanto não saiu, **Cancelar envio** devolve o cartão.
+- **Ritmo seguro, para o WhatsApp não bloquear:** sai no máximo **uma campanha a cada 5 minutos**, só **das 08:00 às 20:00 (horário de Brasília)**, mesmo que você confirme várias de uma vez. Depois das 20:00, fica para o dia seguinte, pouco depois das 08:00. Essa janela vale no lugar do horário de envio das Configurações (só para as campanhas). Continuam valendo o "digitando…", marcar como lida, nunca enviar duas vezes e os limites por hora e por dia.
+- A campanha nunca sai antes do horário que a equipe marcou no Copiloto (o cartão mostra "pendente até…").
+- Como a conversa já existe no seu WhatsApp, a campanha pode sair **mesmo que a pessoa não escreva há meses**. Mas só para uma conversa que está neste computador e tem pelo menos uma mensagem; se não tiver, a equipe vê "conversa não encontrada" ou "sem histórico", e nada é enviado.
+- Depois do envio, a linha da campanha na conversa mostra **enviada**, depois **respondeu · topou / recusou / não deu para saber** (com um resumo curto feito pela IA) ou **sem resposta** (passado o prazo da campanha). A equipe vê o mesmo no Copiloto. O SagaZap **não responde sozinho**: a conversa aparece no "Para responder" de sempre, para você continuar.
+- Se a equipe parar a campanha no Copiloto, o cartão some e nada sai.
+- Em **Configurações › Copiloto da Saga** aparece **Campanhas: N na fila, próximo envio às HH:MM**.
+
 ## 5. O que significa a faixa de cima
 
 A faixa no topo mostra como o SagaZap está.

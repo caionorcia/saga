@@ -18,6 +18,7 @@ import { BackupRepo } from './backupRepo'
 import { CopilotoRepo } from './copilotoRepo'
 import { FollowupRepo } from './followupRepo'
 import { ConvoRepo } from './convoRepo'
+import { CampaignRepo } from './campaignRepo'
 import { recentSince } from '../recent'
 import { isLidJid, isPnJid, isRealName, personJid } from '../wa/jid'
 import { PERSON_FALLBACK, hasRawMention, replaceMentions } from '../../shared/names'
@@ -561,6 +562,8 @@ export class Repo {
   readonly followups: FollowupRepo
   /** follow-ups de conversa: onboarding e sumido (v0.10.0) */
   readonly convos: ConvoRepo
+  /** campanhas no privado (v0.14.0) */
+  readonly campaigns: CampaignRepo
 
   constructor(
     private readonly db: DatabaseSync,
@@ -572,6 +575,7 @@ export class Repo {
     this.copiloto = new CopilotoRepo(db, clock)
     this.followups = new FollowupRepo(db, clock)
     this.convos = new ConvoRepo(db, clock)
+    this.campaigns = new CampaignRepo(db, clock)
   }
 
   // --- equipe da Saga (v0.12.0, contrato v1.5) ---
