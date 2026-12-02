@@ -637,6 +637,67 @@ describe('campanha com envio automático no serviço (v0.15.0)', () => {
     })
   })
 
+  describe('ao ligar a opção: as campanhas que já esperavam ("Sim" / "Só as novas")', () => {
+    /** C1 (ANA) não tocada; C2 (BIA) confirmada e cancelada pelo mentor (tocada); C3 (DUDA) recusada; todas "auto" */
+    async function waitingBeforeToggle(): Promise<void> {
+      await startOpen()
+      await deliver([campanha(C1, {}, AUTO), campanha(C2, bia, AUTO), campanha(C3, duda, AUTO)])
+      expect(await service.campaignAction(C2, { kind: 'send', text: INVITE })).toMatchObject({ ok: true })
+      expect(await service.campaignAction(C2, { kind: 'cancel_send' })).toMatchObject({ ok: true })
+      expect(await service.campaignAction(C3, { kind: 'decline' })).toMatchObject({ ok: true })
+      await drain(10_000)
+      expect(sentCount()).toBe(0)
+      expect((await service.copilotoStatus()).campaignsAdoptable).toBe(1)
+    }
+
+    it('"Sim": a não tocada entra no envio automático (mesmas travas); a tocada e a recusada não', async () => {
+      await waitingBeforeToggle()
+      expect(await service.copilotoSave({ autoCampaigns: true, adoptWaitingCampaigns: true })).toMatchObject({ ok: true, status: { autoCampaigns: true, campaignsAdoptable: 0 } })
+      expect(camp(C1).autoAdoptedAt).toBe(clock.now())
+      expect((await view(C1))!.auto).toMatchObject({ state: 'scheduled' })
+      expect((await view(C2))!.auto).toBeNull()
+      // a confirmada e cancelada de C2 já foi para a fila: o ritmo de 5 min conta dela
+      await drain(6 * MIN)
+      expect(sentTo()).toEqual([ANA])
+      await jump(30 * MIN)
+      expect(sentCount()).toBe(1)
+      expect(camp(C2).status).toBe('waiting')
+      await echo()
+      await sync()
+      expect(reportsOf(C1)).toEqual([{ id: C1, status: 'sent', final_text: INVITE, sent_at: expect.any(String), reason: null }])
+    })
+
+    it('"Só as novas": as que já esperavam continuam no cartão', async () => {
+      await waitingBeforeToggle()
+      await autoOn()
+      expect(camp(C1).autoAdoptedAt).toBeNull()
+      expect((await view(C1))!.auto).toBeNull()
+      await jump(30 * MIN)
+      expect(sentCount()).toBe(0)
+    })
+
+    it('a adoção respeita a espera de 24 h depois de vincular de novo; desligar e ligar sem "Sim" devolve ao cartão', async () => {
+      await startOpen()
+      const after = clock.now() + 30 * MIN
+      await deliver([campanha(C1, {}, { ...AUTO, send_after: new Date(after).toISOString() })])
+      await service.copilotoSave({ autoCampaigns: true, adoptWaitingCampaigns: true })
+      expect((await view(C1))!.auto).not.toBeNull()
+      // desligar e ligar de novo sem "Sim": volta ao cartão
+      await service.copilotoSave({ autoCampaigns: false })
+      clock.advance(1_000)
+      await autoOn()
+      expect((await view(C1))!.auto).toBeNull()
+      await service.copilotoSave({ autoCampaigns: false })
+      // durante a espera depois de vincular de novo, não há o que adotar (o diálogo não aparece)
+      ;(service as any).wa.emit('paired')
+      expect((await service.copilotoStatus()).campaignsAdoptable).toBe(0)
+      await service.copilotoSave({ autoCampaigns: true, adoptWaitingCampaigns: true })
+      expect((await view(C1))!.auto).toBeNull()
+      await jump(60 * MIN)
+      expect(sentCount()).toBe(0)
+    })
+  })
+
   it('"Não enviar" na linha da campanha → declined recusado_pelo_mentor; nada sai', async () => {
     await startOpen()
     await autoOn()

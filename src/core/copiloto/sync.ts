@@ -480,8 +480,20 @@ export class CopilotoSync {
       campaigns: this.repo.campaigns.queueStats(),
       autoCampaigns: this.autoCampaigns(),
       campaignBrake: this.campaignBrake(),
+      campaignsAdoptable: this.campaignsAdoptable(),
       membership: this.membership.view()
     }
+  }
+
+  /**
+   * v0.15.0: quantas campanhas não tocadas com send_mode "auto" esperam o mentor (o "N" do diálogo ao ligar a opção).
+   * 0 com a opção já ligada ou durante a espera de 24 h depois de vincular de novo (lá a adoção não valeria).
+   */
+  campaignsAdoptable(): number {
+    if (this.autoCampaigns()) return 0
+    const hold = Number(this.repo.getSetting(K.autoHoldUntil) ?? 0) || 0
+    if (hold > this.deps.clock.now()) return 0
+    return this.repo.campaigns.countAdoptable()
   }
 
   /** v0.15.0: o freio das campanhas automáticas (gravado pelo envio automático das campanhas). */
@@ -612,8 +624,14 @@ export class CopilotoSync {
     if (patch.autoCampaigns !== undefined && patch.autoCampaigns !== this.autoCampaigns()) {
       if (patch.autoCampaigns) {
         this.repo.setSetting(K.autoCampaigns, '1')
-        // as campanhas que já estavam aqui (mostradas como cartão) continuam esperando o mentor
-        this.repo.setSetting(K.autoCampaignsAt, String(this.deps.clock.now()))
+        // as campanhas que já estavam aqui (mostradas como cartão) continuam esperando o mentor, a não ser que ele
+        // tenha dito "Sim" no diálogo: as não tocadas com send_mode "auto" entram no envio automático (mesmas travas)
+        const now = this.deps.clock.now()
+        this.repo.setSetting(K.autoCampaignsAt, String(now))
+        if (patch.adoptWaitingCampaigns === true) {
+          const n = this.repo.campaigns.adoptWaiting(now)
+          this.repo.logEvent('copiloto_auto', `campanhas que já esperavam adotadas no envio automático: ${n}`)
+        }
       } else {
         this.repo.setSetting(K.autoCampaigns, '0')
         // ligada de novo, escolhe outros horários (com as mesmas regras)

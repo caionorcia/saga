@@ -44,6 +44,14 @@ function jitterMs(rng: () => number): number {
   return CAMPAIGN_LIMITS.jitterMinMs + Math.round(r * (CAMPAIGN_LIMITS.jitterMaxMs - CAMPAIGN_LIMITS.jitterMinMs))
 }
 
+/**
+ * A "chegada" para a regra "só as recebidas depois de ligar": a hora em que chegou ou, se o mentor disse "Sim" ao ligar
+ * a opção, a hora da adoção (a espera de 24 h depois de vincular de novo continua valendo sobre ela).
+ */
+export function arrivedAt(c: Pick<CampaignRow, 'receivedAt' | 'autoAdoptedAt'>): number {
+  return Math.max(c.receivedAt, c.autoAdoptedAt ?? -Infinity)
+}
+
 export interface CampaignAutoDeps {
   repo: Repo
   clock: Clock
@@ -178,7 +186,7 @@ export class CampaignAutoSender {
 
   /** As duas chaves e o resto: este item sai sozinho (se estiver esperando)? */
   isAuto(c: CampaignRow): boolean {
-    return c.sendMode === 'auto' && !c.autoOff && c.receivedAt >= this.deps.enabledAt() && c.autoAttempts < CAMPAIGN_AUTO.maxAttempts
+    return c.sendMode === 'auto' && !c.autoOff && arrivedAt(c) >= this.deps.enabledAt() && c.autoAttempts < CAMPAIGN_AUTO.maxAttempts
   }
 
   /** O automático pode andar agora (opção, integração, envio direto, sem freio)? */
@@ -193,7 +201,7 @@ export class CampaignAutoSender {
   guard(c: CampaignRow): string | null {
     if (!this.deps.active()) return 'envio automático das campanhas desligado'
     if (this.brake()) return 'campanhas automáticas pausadas'
-    if (c.status !== 'sending' || !c.autoSent || c.sendMode !== 'auto' || c.autoOff || c.receivedAt < this.deps.enabledAt()) return 'a campanha não está mais para envio automático'
+    if (c.status !== 'sending' || !c.autoSent || c.sendMode !== 'auto' || c.autoOff || arrivedAt(c) < this.deps.enabledAt()) return 'a campanha não está mais para envio automático'
     return null
   }
 

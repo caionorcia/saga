@@ -18,6 +18,8 @@ export function CopilotoSection() {
   const [url, setUrl] = useState('')
   const [code, setCode] = useState<string | null>(null)
   const [confirmNew, setConfirmNew] = useState(false)
+  /** v0.15.0: ao ligar "Enviar campanhas automaticamente" com campanhas automáticas já esperando: quantas (o diálogo) */
+  const [adoptAsk, setAdoptAsk] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -42,7 +44,7 @@ export function CopilotoSection() {
 
   if (!st) return null
 
-  const save = async (patch: { enabled?: boolean; url?: string; autoFollowups?: boolean; followupTest?: boolean; autoCampaigns?: boolean; releaseCampaignBrake?: true }) => {
+  const save = async (patch: { enabled?: boolean; url?: string; autoFollowups?: boolean; followupTest?: boolean; autoCampaigns?: boolean; releaseCampaignBrake?: true; adoptWaitingCampaigns?: true }) => {
     setMsg(null)
     try {
       const r = await window.saga.copilotoSave(patch)
@@ -169,7 +171,15 @@ export function CopilotoSection() {
         {st.convosActive > 0 && <p className="help">Follow-ups de conversa em andamento: {st.convosActive}</p>}
         {st.campaigns && <p className="help">{campaignsLine(st.campaigns)}</p>}
         <label className="check">
-          <input type="checkbox" checked={st.autoCampaigns === true} onChange={(e) => void save({ autoCampaigns: e.target.checked })} />
+          <input
+            type="checkbox"
+            checked={st.autoCampaigns === true}
+            onChange={(e) => {
+              // ligar com campanhas automáticas já esperando: pergunta se elas também saem sozinhas
+              if (e.target.checked && (st.campaignsAdoptable ?? 0) > 0) setAdoptAsk(st.campaignsAdoptable)
+              else void save({ autoCampaigns: e.target.checked })
+            }}
+          />
           Enviar campanhas automaticamente
         </label>
         <p className="help check-help">
@@ -178,6 +188,16 @@ export function CopilotoSection() {
           “Não enviar” na conversa. As outras continuam esperando você. Se o WhatsApp der sinal de excesso de envios, todas
           param até você liberar.
         </p>
+        {adoptAsk !== null && (
+          <AdoptCampaignsDialog
+            n={adoptAsk}
+            onClose={() => setAdoptAsk(null)}
+            onChoose={(all) => {
+              setAdoptAsk(null)
+              void save(all ? { autoCampaigns: true, adoptWaitingCampaigns: true } : { autoCampaigns: true })
+            }}
+          />
+        )}
         {st.autoCampaigns && st.campaignBrake && (
           <p className="campaign-brake" role="alert">
             {CAMPAIGN_BRAKE_TEXT}{' '}
@@ -336,3 +356,29 @@ export function CopilotoSection() {
     </Group>
   )
 }
+
+/** v0.15.0: "Enviar automaticamente também as N campanhas que já estão esperando?" (Sim / Só as novas). */
+export function AdoptCampaignsDialog({ n, onClose, onChoose }: { n: number; onClose: () => void; onChoose: (all: boolean) => void }) {
+  const question = n === 1 ? 'Enviar automaticamente também a campanha que já está esperando?' : `Enviar automaticamente também as ${n} campanhas que já estão esperando?`
+  return (
+    <div className="overlay" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="adopt-campaigns-title">
+        <h2 id="adopt-campaigns-title">{question}</h2>
+        <p className="muted small">
+          São as que a equipe marcou como automáticas e que você ainda não editou, enviou nem recusou. Saem com o mesmo
+          ritmo seguro: uma a cada 5 minutos, das 08:00 às 20:00 (Brasília), até {CAMPAIGN_AUTO.perDay} por dia, e cada
+          uma pode ser cancelada com “Não enviar” na conversa.
+        </p>
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={() => onChoose(false)}>
+            Só as novas
+          </button>
+          <button type="button" className="btn btn-primary" autoFocus onClick={() => onChoose(true)}>
+            Sim
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+

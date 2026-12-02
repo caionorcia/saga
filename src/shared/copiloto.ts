@@ -197,6 +197,8 @@ export interface CopilotoStatus {
   autoCampaigns: boolean
   /** v0.15.0: as campanhas automáticas estão pausadas (o WhatsApp sinalizou excesso de envios); null = não */
   campaignBrake: CampaignBrake | null
+  /** v0.15.0: campanhas automáticas não tocadas esperando você (o "N" do diálogo ao ligar a opção); 0 = sem diálogo */
+  campaignsAdoptable: number
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
 }
@@ -242,6 +244,8 @@ export interface CopilotoPatch {
   autoCampaigns?: boolean
   /** v0.15.0: "Liberar" as campanhas automáticas pausadas pelo freio (só `true`) */
   releaseCampaignBrake?: boolean
+  /** v0.15.0: junto com `autoCampaigns: true`, "Sim" no diálogo: as campanhas que já esperavam também saem sozinhas */
+  adoptWaitingCampaigns?: boolean
 }
 
 export type CopilotoSaveResult = { ok: true; status: CopilotoStatus } | { ok: false; message: string }

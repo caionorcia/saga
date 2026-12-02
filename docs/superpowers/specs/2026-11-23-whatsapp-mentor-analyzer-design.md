@@ -1116,7 +1116,8 @@ Contrato: Adendo v2 em `2026-11-26-copiloto-integration.md`. O que muda no app:
 ## v0.15.0 — campanha com envio automático
 
 - **Decisão do dono (duas chaves):** a campanha sai sem o clique do mentor só quando a equipe a marca `send_mode: "auto"`
-  **e** o mentor ligou "Enviar campanhas automaticamente" (desligada por padrão); só as recebidas depois de ligar. É a
+  **e** o mentor ligou "Enviar campanhas automaticamente" (desligada por padrão); só as recebidas depois de ligar, a
+  não ser que ele diga **Sim** no diálogo ao ligar (as campanhas `auto` não tocadas que já esperavam também entram). É a
   exceção, decidida pelo mentor, ao princípio "nada sai sem a confirmação de cada envio" (como os follow-ups
   automáticos da v0.8.0).
 - **Anti-ban:** o ritmo das campanhas (nunca antes de `send_after`; 1 a cada 5 min no computador todo; 08:00–20:00 em

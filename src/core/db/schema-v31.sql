@@ -9,3 +9,6 @@ ALTER TABLE copiloto_campaigns ADD COLUMN auto_off INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE copiloto_campaigns ADD COLUMN auto_attempts INTEGER NOT NULL DEFAULT 0;
 -- 1 = o envio atual (send_id) foi posto na fila pelo envio automático
 ALTER TABLE copiloto_campaigns ADD COLUMN auto_sent INTEGER NOT NULL DEFAULT 0;
+-- "Sim" no diálogo ao ligar a opção: uma campanha que já esperava entra no envio automático (epoch ms da adoção; vale
+-- como a hora de chegada para a regra "só as recebidas depois de ligar" e para a espera depois de vincular de novo)
+ALTER TABLE copiloto_campaigns ADD COLUMN auto_adopted_at INTEGER;

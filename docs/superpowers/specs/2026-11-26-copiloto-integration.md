@@ -756,7 +756,11 @@ Item novo na fila v2:
 - **Duas chaves:** a campanha sai sozinha só com `goal.send_mode: "auto"` no item **e** a opção "Enviar campanhas
   automaticamente" (Configurações › Copiloto da Saga, desligada por padrão) ligada; só as recebidas depois de ligar (as
   já mostradas continuam como cartão). Qualquer outro `send_mode`, ou a opção desligada: o cartão de confirmação. O
-  `send_mode` fica guardado (`copiloto_campaigns.send_mode`, schema v31).
+  `send_mode` fica guardado (`copiloto_campaigns.send_mode`, schema v31). Só para campanhas: ao ligar a opção com N > 0
+  campanhas `auto` esperando sem terem sido tocadas (nunca editadas, confirmadas, recusadas nem tentadas), o diálogo
+  "Enviar automaticamente também as N campanhas que já estão esperando?" — **Sim** as adota (`auto_adopted_at` = a
+  hora de ligar, que vale como chegada; a espera de 24 h depois de vincular de novo continua valendo), **Só as novas**
+  mantém a regra. N = 0 (ou durante a espera de 24 h): sem diálogo. Os follow-ups continuam com a regra de sempre.
 - **Ritmo:** o mesmo das confirmadas (nunca antes de `send_after`; 1 envio de campanha a cada 5 min no computador todo,
   somando confirmadas e automáticas; só 08:00–20:00 em Brasília; depois, o dia seguinte às 08:00 + 1..10 min). Horário
   escolhido uma vez e gravado (`auto_at`). Teto próprio: **40 automáticas por dia de Brasília** (contadas no banco); o

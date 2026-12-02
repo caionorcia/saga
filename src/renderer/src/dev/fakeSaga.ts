@@ -366,10 +366,12 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     const today = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 14, 35).getTime()
     return today > now ? today : new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 14, 35).getTime()
   })()
+  /** "Sim" no diálogo ao ligar a opção: a campanha de exemplo (marcada como automática) entra no envio automático */
+  let adoptedCampaigns = false
   const applyCampaignAuto = () => {
     for (const c of campaigns) {
       c.auto =
-        copiloto.autoCampaigns && copiloto.enabled && opts.campaign !== true && c.status === 'waiting'
+        copiloto.autoCampaigns && copiloto.enabled && (opts.campaign !== true || adoptedCampaigns) && c.status === 'waiting'
           ? { state: 'scheduled', at: campaignAutoAt, wait: copiloto.campaignBrake ? 'brake' : null, canCancel: true }
           : null
     }
@@ -629,6 +631,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     autoFollowups: false,
     autoCampaigns: false,
     campaignBrake: null,
+    campaignsAdoptable: 0,
     groupRepair: null,
     groupRepairPending: false,
     senderRepair: null,
@@ -676,6 +679,8 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
   if (opts.convo) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, convosActive: 1 })
   if (opts.campaign) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, campaigns: { queued: 1, nextAt: null } })
   if (opts.campaign === 'auto' || opts.campaign === 'brake') copiloto.autoCampaigns = true
+  // `?campaign=1`: a campanha de exemplo está marcada como automática e espera você (o diálogo ao ligar a opção)
+  if (opts.campaign === true) copiloto.campaignsAdoptable = 1
   if (opts.campaign === 'brake') {
     copiloto.campaignBrake = { at: now - 20 * 60_000, code: 'rate_limit' }
     state.campaignBrake = copiloto.campaignBrake
@@ -1141,6 +1146,10 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       } else if (patch.enabled === false) Object.assign(copiloto, { enabled: false, pending: 0, chats: 0, lastError: null, lastErrorAt: null })
       if (patch.autoFollowups !== undefined) copiloto.autoFollowups = patch.autoFollowups
       if (patch.autoCampaigns !== undefined) copiloto.autoCampaigns = patch.autoCampaigns
+      if (patch.autoCampaigns === true) {
+        if (patch.adoptWaitingCampaigns) adoptedCampaigns = true
+        copiloto.campaignsAdoptable = 0
+      }
       if (patch.releaseCampaignBrake) {
         copiloto.campaignBrake = null
         state.campaignBrake = null

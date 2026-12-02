@@ -58,6 +58,9 @@ describe('IPC do Copiloto: argumentos', () => {
     ok('copilotoSave', { releaseCampaignBrake: true })
     bad('copilotoSave', { autoCampaigns: 'sim' })
     bad('copilotoSave', { releaseCampaignBrake: false })
+    ok('copilotoSave', { autoCampaigns: true, adoptWaitingCampaigns: true })
+    bad('copilotoSave', { adoptWaitingCampaigns: true })
+    bad('copilotoSave', { autoCampaigns: false, adoptWaitingCampaigns: true })
   })
 })
 

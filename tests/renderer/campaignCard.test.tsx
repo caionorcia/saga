@@ -87,3 +87,41 @@ describe('Campanha com envio automático (v0.15.0)', () => {
     expect(campaignAutoText({ ...a, state: 'sending', canCancel: false }, now)).toBe('enviando…')
   })
 })
+
+describe('Ligar "Enviar campanhas automaticamente" com campanhas esperando (v0.15.0)', () => {
+  it('pergunta "Enviar automaticamente também as N campanhas que já estão esperando?"; "Sim" adota, "Só as novas" não', async () => {
+    const { CopilotoSection: Copiloto } = await import('../../src/renderer/src/components/Copiloto')
+    for (const [button, expected] of [
+      ['Sim', { autoCampaigns: true, adoptWaitingCampaigns: true }],
+      ['Só as novas', { autoCampaigns: true }]
+    ] as const) {
+      const ctl = install({ campaign: true })
+      render(<Copiloto />)
+      const box = (await screen.findByRole('checkbox', { name: 'Enviar campanhas automaticamente' })) as HTMLInputElement
+      await act(async () => {
+        fireEvent.click(box)
+      })
+      const dialog = await screen.findByRole('dialog', { name: 'Enviar automaticamente também a campanha que já está esperando?' })
+      expect(calls(ctl, 'copilotoSave')).toHaveLength(0)
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: button }))
+      })
+      expect(calls(ctl, 'copilotoSave')[0].args).toEqual([expected])
+      expect(screen.queryByRole('dialog')).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('sem campanhas esperando: liga direto, sem diálogo', async () => {
+    const { CopilotoSection: Copiloto } = await import('../../src/renderer/src/components/Copiloto')
+    const ctl = install({ campaign: 'auto' })
+    render(<Copiloto />)
+    const box = (await screen.findByRole('checkbox', { name: 'Enviar campanhas automaticamente' })) as HTMLInputElement
+    await act(async () => {
+      fireEvent.click(box)
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(calls(ctl, 'copilotoSave')[0].args).toEqual([{ autoCampaigns: false }])
+  })
+})
+

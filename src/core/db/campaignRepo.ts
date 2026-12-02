@@ -39,6 +39,8 @@ export interface CampaignRow {
   autoAttempts: number
   /** v0.15.0: o envio atual foi posto na fila pelo envio automático */
   autoSent: boolean
+  /** v0.15.0: adotada no envio automático ao ligar a opção ("Sim" no diálogo), epoch ms; null = não */
+  autoAdoptedAt: number | null
 }
 
 function toRow(r: Row): CampaignRow {
@@ -70,7 +72,8 @@ function toRow(r: Row): CampaignRow {
     autoAt: r.auto_at ?? null,
     autoOff: r.auto_off === 1,
     autoAttempts: r.auto_attempts ?? 0,
-    autoSent: r.auto_sent === 1
+    autoSent: r.auto_sent === 1,
+    autoAdoptedAt: r.auto_adopted_at ?? null
   }
 }
 
@@ -198,6 +201,21 @@ export class CampaignRepo {
   /** v0.15.0: a opção desligada (ou o freio): os horários automáticos escolhidos são esquecidos (ligada de novo, refaz). */
   clearAutoSchedule(): void {
     this.db.prepare("UPDATE copiloto_campaigns SET auto_at = NULL WHERE status = 'waiting' AND auto_at IS NOT NULL").run()
+  }
+
+  /**
+   * v0.15.0: as campanhas que esperam o mentor sem terem sido tocadas (send_mode "auto", nunca editadas, confirmadas,
+   * recusadas nem tentadas): as que o "Sim" do diálogo ao ligar a opção adota.
+   */
+  private static readonly UNTOUCHED = `status = 'waiting' AND jid IS NOT NULL AND send_mode = 'auto' AND auto_off = 0 AND auto_attempts = 0 AND final_text IS NULL AND send_error IS NULL AND send_id IS NULL`
+
+  countAdoptable(): number {
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM copiloto_campaigns WHERE ${CampaignRepo.UNTOUCHED}`).get() as Row).n
+  }
+
+  /** Adota (marca a hora) as não tocadas; quantas. */
+  adoptWaiting(at: number): number {
+    return Number(this.db.prepare(`UPDATE copiloto_campaigns SET auto_adopted_at = ?, auto_at = NULL, updated_at = ? WHERE ${CampaignRepo.UNTOUCHED}`).run(at, at).changes)
   }
 
   /** v0.15.0: as campanhas saindo por envio automático (para cancelar o que só está na fila). */

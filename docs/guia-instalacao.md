@@ -518,7 +518,7 @@ Algumas campanhas podem sair **sem o seu clique**. Para isso, precisam das **dua
 
 Sem as duas, continua o cartão de sempre, esperando o seu **Enviar**. Também:
 
-- Só saem sozinhas as campanhas que **chegarem depois** de você ligar a opção. As que já estavam na tela continuam esperando você.
+- Ao ligar a opção, se já houver campanhas automáticas esperando você, o SagaZap pergunta **"Enviar automaticamente também as N campanhas que já estão esperando?"**. **Sim**: as que você ainda não editou, enviou nem recusou também saem sozinhas, com o mesmo ritmo. **Só as novas**: elas continuam esperando o seu clique, e só as que chegarem depois saem sozinhas.
 - Na conversa aparece a linha **📣 Campanha: envio automático às HH:MM**, com o botão **Não enviar** (a equipe vê que você recusou).
 - **Mesmo ritmo seguro:** nunca antes do horário da equipe, **uma campanha a cada 5 minutos** (somando as que você confirma), só **das 08:00 às 20:00 (Brasília)**, e no máximo **40 automáticas por dia**. O que passar disso fica para o dia seguinte, pouco depois das 08:00.
 - Logo antes de cada envio, o SagaZap confere com o Copiloto se a equipe não parou a campanha. Se o Copiloto não responder, **nada sai** e ele tenta de novo mais tarde.
