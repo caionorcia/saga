@@ -779,3 +779,24 @@ Item novo na fila v2:
   automáticas pausadas (o que está só na fila é cancelado) até "Liberar" (barra do topo e Configurações). Registro: só
   o código e as contagens.
 
+
+---
+
+# Adendo v2.3 — janela de envio da campanha no SagaZap (2026-12-03)
+
+Aprovado pelo mentor (opção "respeitar o limite também para o que já foi entregue"):
+- Em item `type: "campanha"`, o `goal` ganha:
+  ```json
+  "campaign_id": "uuid da campanha",
+  "send_window": { "days": [1,2,3,4,5], "start": "09:00", "end": "18:00",
+                   "max_per_day": 10, "timezone": "America/Sao_Paulo" }
+  ```
+  `days`: dias ISO (1 = segunda … 7 = domingo). `start`/`end`: "HH:MM" (início < fim). `max_per_day`: 1–200.
+- O Copiloto manda `send_window` **em todo item de campanha que devolve**, inclusive nos já entregues
+  (`delivered`) que continuam aparecendo na fila — assim o SagaZap atualiza os que já tem.
+- O SagaZap aplica, por campanha (`campaign_id`): só nos dias e horários da janela; no máximo `max_per_day`
+  envios por dia (contando o que já saiu daquela campanha no dia, manuais e automáticos); espaçamento mínimo de
+  `(end − start) / max_per_day` (mínimo 5 min) entre envios da mesma campanha. Continua valendo o mínimo global de
+  5 min entre quaisquer envios de campanha, o teto de 40 envios automáticos por dia e o freio contra bloqueio.
+- A janela do Copiloto substitui a janela fixa 08:00–20:00 do SagaZap, limitada por segurança a 06:00–22:00.
+- Sem `send_window` (Copiloto antigo): comportamento da v0.15.0 (08:00–20:00, 5 min, 40/dia).
