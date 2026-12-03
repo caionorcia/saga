@@ -614,6 +614,19 @@ export function campaignStatusText(c: CampaignView, now = Date.now()): string {
   }
 }
 
+/** v0.15.1: "às 14:05" (hoje) ou "03/12 às 09:01" (outro dia): quando a campanha sai. */
+export function campaignAtText(at: number, now = Date.now()): string {
+  const a = new Date(at)
+  const n = new Date(now)
+  if (a.getFullYear() === n.getFullYear() && a.getMonth() === n.getMonth() && a.getDate() === n.getDate()) return `às ${hhmm(at)}`
+  return `${String(a.getDate()).padStart(2, '0')}/${String(a.getMonth() + 1).padStart(2, '0')} às ${hhmm(at)}`
+}
+
+/** v0.15.1: "Limite da campanha: 3/10 hoje" (só com a janela do Copiloto). */
+export function campaignLimitText(c: Pick<CampaignView, 'limit'>): string | null {
+  return c.limit ? `Limite da campanha: ${c.limit.today}/${c.limit.max} hoje` : null
+}
+
 /** v0.15.0: a linha do envio automático da campanha ("envio automático às HH:MM"). */
 export function campaignAutoText(auto: CampaignAuto, now = Date.now()): string {
   if (auto.state === 'sending') return 'enviando…'
@@ -645,6 +658,7 @@ function AutoCampaignLine({ campaign: c, auto }: { campaign: CampaignView; auto:
     <div className="fu-auto small campaign-line" role="status" aria-label="Campanha" title={`${followupByline(c)}: ${c.text}`}>
       <span>
         📣 Campanha: <strong>{campaignAutoText(auto)}</strong>
+        {campaignLimitText(c) ? ` · ${campaignLimitText(c)}` : ''}
       </span>
       {auto.canCancel && (
         <button type="button" className="btn btn-small" disabled={busy} onClick={() => void cancel()}>
@@ -736,7 +750,8 @@ function ManualCampaignCard({ campaign: c }: { campaign: CampaignView }) {
       )}
       {(c.status === 'approved' || (c.status === 'sending' && !c.unknown)) && (
         <p className="small convo-state" role="status">
-          {c.status === 'approved' ? (c.plannedAt !== null && c.plannedAt > Date.now() ? `Na fila ✓ Sai às ${hhmm(c.plannedAt)}.` : 'Na fila ✓ Sai em instantes.') : 'Enviando…'}{' '}
+          {c.status === 'approved' ? (c.plannedAt !== null && c.plannedAt > Date.now() ? `Na fila ✓ Sai ${campaignAtText(c.plannedAt)}.` : 'Na fila ✓ Sai em instantes.') : 'Enviando…'}
+          {c.status === 'approved' && campaignLimitText(c) ? ` ${campaignLimitText(c)}.` : ''}{' '}
           <button type="button" className="link-btn" disabled={busy} onClick={() => void run({ kind: 'cancel_send' })}>
             Cancelar envio
           </button>

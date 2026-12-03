@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { systemClock, type Clock } from '../clock'
 import type { CampaignOutcome, CampaignStatus } from '../../shared/copiloto'
-import type { PendingCampaign } from '../copiloto/followups'
+import type { PendingCampaign, SendWindow } from '../copiloto/followups'
 
 type Row = Record<string, any>
 
@@ -41,6 +41,35 @@ export interface CampaignRow {
   autoSent: boolean
   /** v0.15.0: adotada no envio automático ao ligar a opção ("Sim" no diálogo), epoch ms; null = não */
   autoAdoptedAt: number | null
+  /** v0.15.1: a campanha do Copiloto (null = não veio) */
+  campaignId: string | null
+  /** v0.15.1: a janela de envio já conferida (null = sem janela: o ritmo da v0.15.0) */
+  sendWindow: SendWindow | null
+}
+
+/** v0.15.1: um horário reservado ou um envio já posto na fila, para o agendador das campanhas. */
+export interface CampaignSlotRef {
+  id: string
+  /** a campanha (o `campaign_id`; sem ele, o próprio item) */
+  key: string
+  t: number
+  /** `true`: um envio que já foi para a fila (`dispatched_at`); `false`: um horário reservado */
+  dispatched: boolean
+}
+
+function parseWindow(v: unknown): SendWindow | null {
+  if (typeof v !== 'string' || !v) return null
+  try {
+    const w = JSON.parse(v) as SendWindow
+    return Array.isArray(w.days) && typeof w.startMin === 'number' && typeof w.endMin === 'number' && typeof w.maxPerDay === 'number' ? w : null
+  } catch {
+    return null
+  }
+}
+
+/** A janela como fica gravada (comparável: a mesma janela dá o mesmo texto). */
+export function windowJson(w: SendWindow | null): string | null {
+  return w ? JSON.stringify({ days: w.days, startMin: w.startMin, endMin: w.endMin, maxPerDay: w.maxPerDay }) : null
 }
 
 function toRow(r: Row): CampaignRow {
@@ -73,11 +102,13 @@ function toRow(r: Row): CampaignRow {
     autoOff: r.auto_off === 1,
     autoAttempts: r.auto_attempts ?? 0,
     autoSent: r.auto_sent === 1,
-    autoAdoptedAt: r.auto_adopted_at ?? null
+    autoAdoptedAt: r.auto_adopted_at ?? null,
+    campaignId: r.campaign_id ?? null,
+    sendWindow: parseWindow(r.send_window)
   }
 }
 
-export type CampaignPatch = Partial<Pick<CampaignRow, 'jid' | 'status' | 'reason' | 'finalText' | 'plannedAt' | 'dispatchedAt' | 'sendId' | 'sendError' | 'sentAt' | 'repliedAt' | 'handledTs' | 'outcome' | 'summary' | 'autoAt' | 'autoOff' | 'autoAttempts' | 'autoSent'>>
+export type CampaignPatch = Partial<Pick<CampaignRow, 'jid' | 'status' | 'reason' | 'finalText' | 'plannedAt' | 'dispatchedAt' | 'sendId' | 'sendError' | 'sentAt' | 'repliedAt' | 'handledTs' | 'outcome' | 'summary' | 'autoAt' | 'autoOff' | 'autoAttempts' | 'autoSent' | 'campaignId'>> & { sendWindowJson?: string | null }
 
 const COLUMN: Record<keyof CampaignPatch, string> = {
   jid: 'jid',
@@ -96,7 +127,9 @@ const COLUMN: Record<keyof CampaignPatch, string> = {
   autoAt: 'auto_at',
   autoOff: 'auto_off',
   autoAttempts: 'auto_attempts',
-  autoSent: 'auto_sent'
+  autoSent: 'auto_sent',
+  campaignId: 'campaign_id',
+  sendWindowJson: 'send_window'
 }
 
 /**
@@ -114,10 +147,10 @@ export class CampaignRepo {
     const now = this.clock.now()
     const res = this.db
       .prepare(
-        `INSERT OR IGNORE INTO copiloto_campaigns(id, target_json, author, created_at, received_at, jid, text, send_after, end_day, guidelines, status, reason, updated_at, send_mode)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO copiloto_campaigns(id, target_json, author, created_at, received_at, jid, text, send_after, end_day, guidelines, status, reason, updated_at, send_mode, campaign_id, send_window)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(c.id, JSON.stringify(c.target), c.author, c.createdAt, now, jid, c.text, c.sendAfter, c.endDay, c.guidelines, status, reason, now, c.sendModeRaw)
+      .run(c.id, JSON.stringify(c.target), c.author, c.createdAt, now, jid, c.text, c.sendAfter, c.endDay, c.guidelines, status, reason, now, c.sendModeRaw, c.campaignId ?? null, windowJson(c.sendWindow ?? null))
     return Number(res.changes) > 0
   }
 
@@ -160,15 +193,33 @@ export class CampaignRepo {
     ).map((r) => toRow(r) as CampaignRow & { jid: string })
   }
 
-  /** Quantas ainda não saíram e o próximo envio já confirmado. */
+  /**
+   * Quantas ainda não saíram e o próximo envio já marcado (confirmada na fila ou, v0.15.1, envio automático com horário
+   * escolhido).
+   */
   queueStats(): { queued: number; nextAt: number | null } {
     const r = this.db
       .prepare(
-        `SELECT COUNT(*) AS n, MIN(CASE WHEN status = 'approved' THEN planned_at END) AS next
+        `SELECT COUNT(*) AS n, MIN(CASE WHEN status = 'approved' THEN planned_at WHEN status = 'waiting' AND auto_off = 0 THEN auto_at END) AS next
          FROM copiloto_campaigns WHERE jid IS NOT NULL AND status IN ('waiting', 'approved', 'sending')`
       )
       .get() as Row
     return { queued: r.n, nextAt: typeof r.next === 'number' ? r.next : null }
+  }
+
+  /**
+   * v0.15.1: para o agendador: os horários reservados (confirmadas na fila, automáticas com horário) e os envios postos
+   * na fila desde `since`, com a campanha de cada um. Os horários reservados de `exceptId` ficam de fora.
+   */
+  slotRefs(since: number, exceptId: string | null = null): CampaignSlotRef[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, campaign_id, planned_at AS t, 0 AS d FROM copiloto_campaigns WHERE status = 'approved' AND planned_at IS NOT NULL AND id <> ?1
+         UNION ALL SELECT id, campaign_id, auto_at, 0 FROM copiloto_campaigns WHERE status = 'waiting' AND auto_off = 0 AND auto_at IS NOT NULL AND id <> ?1
+         UNION ALL SELECT id, campaign_id, dispatched_at, 1 FROM copiloto_campaigns WHERE dispatched_at IS NOT NULL AND dispatched_at >= ?2`
+      )
+      .all(exceptId ?? '', since) as Row[]
+    return rows.map((r) => ({ id: r.id, key: r.campaign_id ?? r.id, t: r.t, dispatched: r.d === 1 }))
   }
 
   /** O último envio de campanha posto na fila do WhatsApp (o ritmo de 5 min conta daqui); null = nenhum. */
@@ -180,21 +231,6 @@ export class CampaignRepo {
   /** v0.15.0: o último envio AUTOMÁTICO de campanha posto na fila; null = nenhum. */
   lastAutoDispatchAt(): number | null {
     const r = this.db.prepare('SELECT MAX(dispatched_at) AS t FROM copiloto_campaigns WHERE auto_sent = 1').get() as Row
-    return typeof r.t === 'number' ? r.t : null
-  }
-
-  /**
-   * O horário mais tarde já reservado por uma campanha confirmada ou (v0.15.0) por um envio automático agendado (menos
-   * `exceptId`); null = nenhum.
-   */
-  lastPlannedAt(exceptId: string | null = null): number | null {
-    const r = this.db
-      .prepare(
-        `SELECT MAX(t) AS t FROM (
-           SELECT planned_at AS t FROM copiloto_campaigns WHERE status = 'approved' AND id <> ?1
-           UNION ALL SELECT auto_at AS t FROM copiloto_campaigns WHERE status = 'waiting' AND auto_off = 0 AND auto_at IS NOT NULL AND id <> ?1)`
-      )
-      .get(exceptId ?? '') as Row
     return typeof r.t === 'number' ? r.t : null
   }
 

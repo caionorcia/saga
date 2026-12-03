@@ -596,6 +596,18 @@ export const CAMPAIGN_LIMITS = {
   textChars: 4000
 } as const
 
+/**
+ * v0.15.1 (Adendo v2.3): a janela de envio que o Copiloto manda por campanha (`goal.send_window`). Substitui a janela
+ * fixa 08:00–20:00, mas nunca sai de 06:00–22:00 em Brasília.
+ */
+export const CAMPAIGN_WINDOW = {
+  clampStartMin: 6 * 60,
+  clampEndMin: 22 * 60,
+  maxPerDayMax: 200,
+  /** espaçamento mínimo entre envios da mesma campanha: (fim − início) / max_per_day, nunca menos que 5 min */
+  minSpacingMs: 5 * 60_000
+} as const
+
 export const CAMPAIGN_REASON = {
   declined: 'recusado_pelo_mentor',
   notFound: 'conversa_nao_encontrada',
@@ -639,6 +651,8 @@ export interface CampaignView {
   noReplyAt: number | null
   /** v0.15.0: envio automático (as duas chaves ligadas); null = o cartão de confirmação */
   auto?: CampaignAuto | null
+  /** v0.15.1: a campanha tem limite por dia (janela do Copiloto): quantos dela já saíram hoje e o limite; null = sem */
+  limit?: { today: number; max: number } | null
 }
 
 /**
@@ -691,9 +705,12 @@ export function campaignOutcomeText(o: CampaignOutcome | null): string {
   return 'não deu para saber'
 }
 
-/** "Campanhas: 3 na fila, próximo envio às 14:05" */
-export function campaignsLine(c: CampaignQueueStats): string {
+/** "Campanhas: 3 na fila, próximo envio às 14:05" (v0.15.1: outro dia → "próximo envio 03/12 às 09:01") */
+export function campaignsLine(c: CampaignQueueStats, now = Date.now()): string {
   if (c.nextAt === null) return `Campanhas: ${c.queued} na fila`
   const d = new Date(c.nextAt)
-  return `Campanhas: ${c.queued} na fila, próximo envio às ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const n = new Date(now)
+  const p2 = (x: number) => String(x).padStart(2, '0')
+  const same = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()
+  return `Campanhas: ${c.queued} na fila, próximo envio ${same ? '' : `${p2(d.getDate())}/${p2(d.getMonth() + 1)} `}às ${p2(d.getHours())}:${p2(d.getMinutes())}`
 }

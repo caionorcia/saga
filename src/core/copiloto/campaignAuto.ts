@@ -8,6 +8,8 @@
  * - **Ritmo (o mesmo das confirmadas).** Nunca antes de `send_after`; no máximo 1 envio de campanha a cada 5 min no
  *   computador todo (confirmadas e automáticas juntas); só das 08:00 às 20:00 em Brasília; depois das 20:00, o dia
  *   seguinte às 08:00 + 1..10 min. O horário é escolhido uma vez e gravado (reiniciar não sorteia de novo).
+ *   v0.15.1: com a `send_window` da campanha, os dias e o horário dela (limitados a 06:00–22:00), no máximo
+ *   `max_per_day` envios dela por dia e o espaçamento dela (ver `findCampaignSlot`); as adotadas pelo "Sim" também.
  * - **Teto diário próprio:** 40 envios automáticos de campanha por dia de Brasília (contados no banco); o excedente
  *   fica para o dia seguinte. As confirmadas pelo mentor continuam contando nos tetos de sempre do WhatsApp.
  * - **Conferência antes de cada envio** (como os follow-ups automáticos): uma consulta nova do `followups_pending` antes
@@ -25,14 +27,10 @@ import type { Clock } from '../clock'
 import type { Repo } from '../db/repo'
 import type { CampaignRow } from '../db/campaignRepo'
 import type { CampaignDispatch } from './campaign'
-import { inCampaignWindow, spAt, spParts } from './campaign'
+import { spAt, spDayKey } from './campaign'
 import { CAMPAIGN_AUTO, CAMPAIGN_LIMITS, FOLLOWUP_AUTO, type CampaignAuto, type CampaignAutoWait, type CampaignBrake } from '../../shared/copiloto'
 
-/** O dia de Brasília de `t` ("2025-11-24"). */
-export function spDayKey(t: number): string {
-  const p = spParts(t)
-  return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
-}
+export { spDayKey }
 
 /** O próximo dia de Brasília, na abertura da janela das campanhas + 1..10 min sorteados. */
 export function nextSpDayAt(now: number, rng: () => number): number {
@@ -70,8 +68,12 @@ export interface CampaignAutoDeps {
   checkCancelled(id: string): Promise<'ok' | 'cancelled' | 'unavailable'>
   /** a confirmação interna e a fila da mensagem avulsa (o mesmo caminho das campanhas confirmadas) */
   dispatch(c: CampaignRow & { jid: string }, text: string): CampaignDispatch
-  /** o próximo horário livre na fila das campanhas (confirmadas e automáticas) */
+  /** o próximo horário livre na fila das campanhas (confirmadas e automáticas; v0.15.1: na janela e no limite da campanha) */
   slotFor(id: string, base: number): number
+  /** v0.15.1: na hora de pôr na fila: a janela, o limite por dia e o espaçamento da campanha (ver `CampaignEngine.gate`) */
+  gate(c: CampaignRow, now: number): 'ok' | 'reschedule' | 'wait'
+  /** v0.15.1: dentro da janela da campanha agora? */
+  inWindow(c: CampaignRow, now: number): boolean
   cancelSend(sendId: number): boolean
   /** um valor guardado (configurações do app, no banco) */
   getSetting(key: string): string | null
@@ -284,9 +286,9 @@ export class CampaignAutoSender {
     }
   }
 
-  /** O horário chegou, dentro da janela, depois do `send_after` e dentro do teto do dia? */
+  /** O horário chegou, dentro da janela e do limite da campanha, depois do `send_after` e dentro do teto do dia? */
   private due(c: CampaignRow, now: number): boolean {
-    return c.autoAt !== null && c.autoAt <= now && now >= c.sendAfter && inCampaignWindow(now) && this.dayCount(now) < CAMPAIGN_AUTO.perDay
+    return c.autoAt !== null && c.autoAt <= now && now >= c.sendAfter && this.deps.gate(c, now) === 'ok' && this.dayCount(now) < CAMPAIGN_AUTO.perDay
   }
 
   /** A parte sem rede: escolhe e refaz horários; devolve a que pode sair agora (se pode), ou null. */
@@ -316,12 +318,16 @@ export class CampaignAutoSender {
         continue
       }
       if (c.autoAt > now) continue
-      if (now < c.sendAfter || !inCampaignWindow(now)) {
-        // a janela fechou com ela esperando (ou o send_after mudou): o próximo horário livre
+      const g = this.deps.gate(c, now)
+      if (now < c.sendAfter || g === 'reschedule') {
+        // a janela fechou com ela esperando, o limite da campanha no dia acabou (ou o send_after mudou): o próximo
+        // horário livre
         repo.campaigns.patch(c.id, { autoAt: this.deps.slotFor(c.id, Math.max(now, c.sendAfter)) }, ['waiting'])
         changed = true
         continue
       }
+      // o espaçamento da campanha desde o último envio dela ainda não passou (o anterior saiu atrasado): espera
+      if (g === 'wait') continue
       if (today >= CAMPAIGN_AUTO.perDay) {
         // o teto do dia acabou: o excedente fica para o próximo dia (08:00 + 1..10 min, na fila das outras)
         repo.campaigns.patch(c.id, { autoAt: this.deps.slotFor(c.id, nextSpDayAt(now, rng)) }, ['waiting'])
@@ -349,7 +355,7 @@ export class CampaignAutoSender {
       else if (due && !this.deps.ready()) wait = 'connection'
       else if (due && now < this.getBackoff().until) wait = 'copiloto'
       else if (due && this.deps.busy()) wait = 'busy'
-      else if (due && inCampaignWindow(now) && this.dayCount(now) >= CAMPAIGN_AUTO.perDay) wait = 'daily_cap'
+      else if (due && this.deps.inWindow(c, now) && this.dayCount(now) >= CAMPAIGN_AUTO.perDay) wait = 'daily_cap'
       return { state: 'scheduled', at: c.autoAt, wait, canCancel: true }
     }
     if (c.status === 'sending' && c.autoSent) {

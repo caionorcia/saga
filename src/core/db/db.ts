@@ -29,9 +29,10 @@ import schemaV27 from './schema-v27.sql?raw'
 import schemaV29 from './schema-v29.sql?raw'
 import schemaV30 from './schema-v30.sql?raw'
 import schemaV31 from './schema-v31.sql?raw'
+import schemaV32 from './schema-v32.sql?raw'
 
 /**
- * v19 (v0.8.0), v23 (v0.10.1), v24 (v0.11.2), v26 (v0.12.1), v27 (v0.12.3), v29 (v0.13.0), v31 (v0.15.0): colunas novas com `ALTER TABLE ... ADD COLUMN`, que o SQLite não aceita duas vezes. Cada
+ * v19 (v0.8.0), v23 (v0.10.1), v24 (v0.11.2), v26 (v0.12.1), v27 (v0.12.3), v29 (v0.13.0), v31 (v0.15.0), v32 (v0.15.1): colunas novas com `ALTER TABLE ... ADD COLUMN`, que o SQLite não aceita duas vezes. Cada
  * linha do arquivo só roda se a coluna ainda não existe (um banco que voltou o `user_version` migra de novo sem erro).
  */
 function idempotentAlters(sql: string): (db: DatabaseSync) => void {
@@ -70,6 +71,7 @@ const migrateV26 = idempotentAlters(schemaV26)
 const migrateV27 = idempotentAlters(schemaV27)
 const migrateV29 = idempotentAlters(schemaV29)
 const migrateV31 = idempotentAlters(schemaV31)
+const migrateV32 = idempotentAlters(schemaV32)
 
 /**
  * v28 (v0.12.4): os gatilhos que gravavam com `INSERT OR IGNORE` (a fila do Copiloto, `copiloto_dirty`) passam a usar
@@ -97,7 +99,7 @@ export function rewriteIgnoreTriggers(db: DatabaseSync): void {
 }
 
 /** Migrações em ordem; o índice + 1 é o `user_version` resultante. */
-const MIGRATIONS: Array<string | ((db: DatabaseSync) => void)> = [schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, migrateV19, schemaV20, schemaV21, schemaV22, migrateV23, migrateV24, schemaV25, migrateV26, migrateV27, rewriteIgnoreTriggers, migrateV29, schemaV30, migrateV31]
+const MIGRATIONS: Array<string | ((db: DatabaseSync) => void)> = [schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, schemaV11, schemaV12, schemaV13, schemaV14, schemaV15, schemaV16, schemaV17, schemaV18, migrateV19, schemaV20, schemaV21, schemaV22, migrateV23, migrateV24, schemaV25, migrateV26, migrateV27, rewriteIgnoreTriggers, migrateV29, schemaV30, migrateV31, migrateV32]
 
 export function openDb(file: string | ':memory:'): DatabaseSync {
   const db = new DatabaseSync(file)

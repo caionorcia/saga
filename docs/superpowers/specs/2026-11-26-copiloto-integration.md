@@ -800,3 +800,15 @@ Aprovado pelo mentor (opção "respeitar o limite também para o que já foi ent
   5 min entre quaisquer envios de campanha, o teto de 40 envios automáticos por dia e o freio contra bloqueio.
 - A janela do Copiloto substitui a janela fixa 08:00–20:00 do SagaZap, limitada por segurança a 06:00–22:00.
 - Sem `send_window` (Copiloto antigo): comportamento da v0.15.0 (08:00–20:00, 5 min, 40/dia).
+
+## Implementação no SagaZap (v0.15.1)
+- `campaign_id` (texto até 100) e `send_window` conferidos à parte: janela fora do contrato ou com outro fuso é
+  ignorada (o item vale com o comportamento da v0.15.0; contagens `janela_ignorada`/`fuso_diferente` no registro).
+  Sem `campaign_id`, o limite e o espaçamento valem para o próprio item.
+- Entregue de novo (inclusive `delivered`): `campaign_id`/`send_window` atualizados nos que ainda não saíram (cartão,
+  adotada, confirmada na fila); o horário já escolhido é refeito com a janela nova. Um envio já na fila de envio não é
+  mexido (a próxima busca atualiza depois).
+- O mesmo agendador para "Enviar" (o cartão mostra "Sai às HH:MM" ou "Sai DD/MM às HH:MM"), envio automático e o
+  "Sim" da adoção; "Limite da campanha: X/Y hoje" no cartão e na linha automática; a linha das Configurações mostra o
+  próximo envio marcado (confirmado ou automático), com a data quando não é hoje.
+

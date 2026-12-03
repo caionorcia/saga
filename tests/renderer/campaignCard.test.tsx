@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Suggestions } from '../../src/renderer/src/components/Suggestions'
-import { campaignAutoText, campaignStatusText } from '../../src/renderer/src/components/Followups'
+import { campaignAtText, campaignAutoText, campaignLimitText, campaignStatusText } from '../../src/renderer/src/components/Followups'
 import { createFakeSaga, type FakeControl, type FakeOptions } from '../../src/renderer/src/dev/fakeSaga'
 import type { CampaignView } from '../../src/shared/copiloto'
 
@@ -125,3 +125,12 @@ describe('Ligar "Enviar campanhas automaticamente" com campanhas esperando (v0.1
   })
 })
 
+describe('Janela de envio da campanha (v0.15.1)', () => {
+  it('"sai às HH:MM" hoje, "sai DD/MM às HH:MM" em outro dia; "Limite da campanha: X/Y hoje"', () => {
+    const now = new Date(2026, 11, 2, 12, 0).getTime()
+    expect(campaignAtText(new Date(2026, 11, 2, 16, 5).getTime(), now)).toBe('às 16:05')
+    expect(campaignAtText(new Date(2026, 11, 3, 9, 1).getTime(), now)).toBe('03/12 às 09:01')
+    expect(campaignLimitText({ limit: { today: 3, max: 10 } })).toBe('Limite da campanha: 3/10 hoje')
+    expect(campaignLimitText({ limit: null })).toBeNull()
+  })
+})

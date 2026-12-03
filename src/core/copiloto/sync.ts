@@ -135,6 +135,8 @@ export interface ConvoHandler {
 /** v0.14.0 (Adendo v2.2): quem cuida das campanhas no privado: o motor do serviço. */
 export interface CampaignHandler {
   deliver(p: PendingCampaign, jid: string | null): 'new' | null
+  /** v0.15.1: entregue de novo: o `campaign_id` e a `send_window` de agora */
+  refresh?(p: PendingCampaign): 'updated' | null
   stop(id: string): boolean
   onReportResult(id: string, result: string): void
 }
@@ -212,6 +214,8 @@ export class CopilotoSync {
 
   private convos: ConvoHandler | null = null
   private campaigns: CampaignHandler | null = null
+  /** v0.15.1: a última contagem de janelas ignoradas registrada (a mesma não se repete a cada busca) */
+  private lastBadWindowLog = '0/0'
   private convoReportFailures = 0
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria */
   readonly membership: GroupMembership
@@ -1535,18 +1539,34 @@ export class CopilotoSync {
     if (this.campaigns && parsed.campaigns.length > 0) {
       let fresh3 = 0
       let failed = 0
+      let refreshed = 0
+      // v0.15.1: janelas que vieram fora do contrato (ou com outro fuso) e foram ignoradas (vale o ritmo da v0.15.0)
+      const badWindow = parsed.campaigns.filter((c) => c.windowIgnored === 'invalid').length
+      const badTz = parsed.campaigns.filter((c) => c.windowIgnored === 'timezone').length
       for (const c of parsed.campaigns) {
-        if (this.repo.campaigns.has(c.id) || this.repo.followups.has(c.id) || this.repo.convos.has(c.id) || parsed.cancelledIds.includes(c.id)) continue
+        if (parsed.cancelledIds.includes(c.id)) continue
+        if (this.repo.campaigns.has(c.id)) {
+          // v0.15.1: o Copiloto manda de novo os já entregues, com a janela de agora: a guardada é atualizada
+          if (this.campaigns.refresh?.(c) === 'updated') refreshed++
+          continue
+        }
+        if (this.repo.followups.has(c.id) || this.repo.convos.has(c.id)) continue
         const jid = resolveTarget(c.target, chats(), (j) => this.phoneOf(j))
         if (this.campaigns.deliver(c, jid) === 'new') {
           fresh3++
           if (this.repo.campaigns.get(c.id)?.status === 'failed') failed++
         }
       }
-      if (fresh3) {
-        this.diag('copiloto_campaigns', `recebidas=${parsed.campaigns.length} novas=${fresh3} sem_conversa_ou_historico=${failed}`)
+      if (fresh3 || refreshed) {
+        this.diag(
+          'copiloto_campaigns',
+          `recebidas=${parsed.campaigns.length} novas=${fresh3} sem_conversa_ou_historico=${failed} janela_atualizada=${refreshed} janela_ignorada=${badWindow} fuso_diferente=${badTz}`
+        )
         this.followupsChanged()
+      } else if ((badWindow || badTz) && this.lastBadWindowLog !== `${badWindow}/${badTz}`) {
+        this.diag('copiloto_campaigns', `janela_ignorada=${badWindow} fuso_diferente=${badTz}`)
       }
+      this.lastBadWindowLog = `${badWindow}/${badTz}`
     }
     if (fresh.length > 0) {
       for (const f of fresh) {

@@ -1129,3 +1129,14 @@ Contrato: Adendo v2 em `2026-11-26-copiloto-integration.md`. O que muda no app:
   conta restrita, reachout timelock, conexão substituída/desconectada logo depois de um envio automático) ou 2 falhas
   seguidas pausam TODAS as campanhas automáticas, com aviso no topo e em Configurações, até o mentor clicar em "Liberar".
 
+## v0.15.1 — janela de envio da campanha (Adendo v2.3)
+
+- `goal.campaign_id` e `goal.send_window` (`days` ISO, `start`/`end` "HH:MM", `max_per_day` 1–200, fuso só
+  America/Sao_Paulo). Fora do contrato → a janela é ignorada (o item vale com o ritmo da v0.15.0); a contagem vai ao
+  registro. Guardadas em `copiloto_campaigns.campaign_id`/`send_window` (schema v32) e atualizadas a cada entrega de
+  novo (o Copiloto re-lista os entregues); um envio que já foi para a fila nunca é mexido.
+- Agendador único (`findCampaignSlot`) para "Enviar", envio automático e adoção: na janela da campanha (limitada a
+  06:00–22:00), no máximo `max_per_day` dela por dia de Brasília (reservados + postos na fila, manuais e automáticos),
+  `(fim − início) / max_per_day` (mín. 5 min) entre os dela, e 5 min de qualquer outra campanha; vãos entre horários
+  reservados servem (campanhas se intercalam). Conferido de novo na hora de pôr na fila (`gate`) e no "digitando…".
+

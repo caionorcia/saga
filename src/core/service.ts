@@ -83,7 +83,7 @@ import { shortReason } from './copiloto/followups'
 import type { MembershipCheckResult, MembershipGroupOption, MembershipKey, MembershipView } from '../shared/membership'
 import { FollowupAutoSender } from './copiloto/autoSend'
 import { ConvoEngine, type ConvoDispatch } from './copiloto/convo'
-import { CampaignEngine, campaignWindowAt, inCampaignWindow, type CampaignDispatch } from './copiloto/campaign'
+import { CampaignEngine, inWindow, windowAt, type CampaignDispatch, type CampaignWindow } from './copiloto/campaign'
 import { CampaignAutoSender } from './copiloto/campaignAuto'
 import { classifyCampaignReply } from './ai/campaignOutcome'
 import { draftConvoMessage, type ConvoPromptInput } from './ai/convoPrompt'
@@ -502,6 +502,8 @@ export class SagaService extends EventEmitter {
       checkCancelled: (id) => this.copiloto.checkCancelled(id),
       dispatch: (c, text) => this.campaignDispatch(c.jid, c.id, text),
       slotFor: (id, base) => this.campaigns.slotFor(id, base),
+      gate: (c, now) => this.campaigns.gate(c, now),
+      inWindow: (c, now) => this.campaigns.inWindowNow(c, now),
       cancelSend: (id) => this.cancelSendNow(id),
       getSetting: (k) => this.repo.getSetting(k),
       setSetting: (k, v) => this.repo.setSetting(k, v),
@@ -648,8 +650,12 @@ export class SagaService extends EventEmitter {
       sendGuard: (s) => this.autoSendGuard(s),
       recentContactExempt: (s) =>
         (this.convos.isConvoSend(s.id) && this.convoGroupEligible(s.jid).ok) || (this.campaigns.isCampaignSend(s.id) && this.campaignEligible(s.jid).ok),
-      // v0.14.0: o envio da campanha segue a janela das campanhas (08:00–20:00 em Brasília), não o horário do app
-      ownSendWindow: (s) => (!s.forced && s.kind === 'avulsa' && this.campaigns.isCampaignSend(s.id) ? inCampaignWindow(this.clock.now()) : null)
+      // v0.14.0: o envio da campanha segue a janela das campanhas (08:00–20:00 em Brasília; v0.15.1: a da campanha), não
+      // o horário do app
+      ownSendWindow: (s) => {
+        if (s.forced || s.kind !== 'avulsa' || !this.campaigns.isCampaignSend(s.id)) return null
+        return this.campaigns.inWindowNow(this.repo.campaigns.bySendId(s.id)!, this.clock.now())
+      }
     })
     this.wa.on('send', (jid: string) => this.markSends(jid))
     this.wa.on('qr', (dataUrl: string) => {
@@ -1631,7 +1637,7 @@ export class SagaService extends EventEmitter {
    * `exempt30`: a regra dos 30 dias não vale (follow-up de conversa no grupo, campanha no privado). `ownWindow`
    * (v0.14.0, campanha): a janela das campanhas (08:00–20:00 em Brasília) no lugar do horário de envio do app.
    */
-  private prepareSendNow(input: PrepareSendInput, exempt30 = false, ownWindow = false): PrepareSendResult {
+  private prepareSendNow(input: PrepareSendInput, exempt30 = false, ownWindow: CampaignWindow | false = false): PrepareSendResult {
     const jid = input.jid
     const text = input.text.trim()
     const forced = input.forced === true
@@ -1650,7 +1656,7 @@ export class SagaService extends EventEmitter {
     const phone = contact.isGroup || jid.endsWith('@lid') ? null : formatPhone(jid)
     const draft = { jid, text, kind, recipient: { name: contact.displayName, phone, isGroup: contact.isGroup }, quote, options }
     // fora do horário de envio: sem "Forçar envio" não há token (nada pode sair); a confirmação mostra o aviso
-    const outsideHours = ownWindow ? this.outsideCampaignWindow() : this.outsideHours(options.schedule)
+    const outsideHours = ownWindow ? this.outsideCampaignWindow(ownWindow) : this.outsideHours(options.schedule)
     if (outsideHours && !forced) {
       this.diag('send_outside_hours', `chat=${chatHash(jid)} confirmação aberta fora do horário`)
       return { ok: false, code: 'outside_hours', message: outsideHoursText(outsideHours), nextAllowedAt: outsideHours.nextAllowedAt, hours: outsideHours, draft }
@@ -1659,12 +1665,16 @@ export class SagaService extends EventEmitter {
     return { ok: true, preview: { token, expiresAt, ...draft, forced, outsideHours } }
   }
 
-  /** v0.14.0: fora da janela das campanhas (08:00–20:00 em Brasília)? Como o `outsideHours`, com a próxima abertura. */
-  private outsideCampaignWindow(): SendHoursInfo | null {
+  /**
+   * v0.14.0: fora da janela das campanhas (08:00–20:00 em Brasília; v0.15.1: a janela da campanha)? Como o
+   * `outsideHours`, com a próxima abertura.
+   */
+  private outsideCampaignWindow(w: CampaignWindow): SendHoursInfo | null {
     const now = this.clock.now()
-    if (inCampaignWindow(now)) return null
-    const at = campaignWindowAt(now, () => 0)
-    return { summary: 'campanhas: 08:00–20:00 em Brasília', nextAllowedAt: at, next: formatNextWindow(at, now) }
+    if (inWindow(w, now)) return null
+    const at = windowAt(w, now, () => 0)
+    const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+    return { summary: `campanhas: ${hm(w.startMin)}–${hm(w.endMin)} em Brasília`, nextAllowedAt: at, next: formatNextWindow(at, now) }
   }
 
   /** Fora do horário de envio agora? A situação (resumo e próximo horário); null = pode enviar (ou sem horário). */
@@ -1719,7 +1729,7 @@ export class SagaService extends EventEmitter {
    * O corpo do `sendAvulsa`. `auto` (v0.8.0) só vem do envio automático de um follow-up, que fez a confirmação aqui
    * dentro com o mesmo `prepareSend` (token de uso único, nunca "Forçar envio"); fica marcado no envio.
    */
-  private sendAvulsaNow(input: SendAvulsaInput, auto: boolean, exempt30 = false, ownWindow = false): SendReplyResult {
+  private sendAvulsaNow(input: SendAvulsaInput, auto: boolean, exempt30 = false, ownWindow: CampaignWindow | false = false): SendReplyResult {
     const jid = input.jid
     const text = input.text.trim()
     if (typeof input.draftId !== 'string' || !DRAFT_ID_RE.test(input.draftId)) {
@@ -1978,9 +1988,11 @@ export class SagaService extends EventEmitter {
     }
     const exempt = this.campaignEligible(jid).ok
     if (!exempt) return { ok: false, code: 'unknown_chat', message: SEND_REFUSAL_TEXT.unknown_chat }
-    const prep = this.prepareSendNow({ jid, text, kind: 'avulsa' }, true, true)
+    // v0.15.1: a janela da campanha (a do Copiloto ou 08:00–20:00) no lugar do horário de envio do app
+    const win = this.campaigns.windowOf(this.repo.campaigns.get(id))
+    const prep = this.prepareSendNow({ jid, text, kind: 'avulsa' }, true, win)
     if (!prep.ok) return { ok: false, code: prep.code, message: prep.message }
-    const r = this.sendAvulsaNow({ token: prep.preview.token, jid, text: prep.preview.text, draftId: id }, false, true, true)
+    const r = this.sendAvulsaNow({ token: prep.preview.token, jid, text: prep.preview.text, draftId: id }, false, true, win)
     if (!r.ok) return { ok: false, code: r.code, message: r.message }
     this.sendDiag('send_followup', this.repo.sends.get(r.send.id)!, 'campanha do Copiloto')
     return { ok: true, sendId: r.send.id }
@@ -2064,7 +2076,7 @@ export class SagaService extends EventEmitter {
     text: string,
     kind: SendKind,
     exempt30 = false,
-    ownWindow = false
+    ownWindow: CampaignWindow | false = false
   ): { ok: true; bind: SendBinding; outside: SendHoursInfo | null } | { ok: false; code: SendRefusal | 'not_confirmed'; message: string } {
     const bind = this.sendGate.consume(token, jid, text, kind)
     if (!bind) {
@@ -2077,7 +2089,7 @@ export class SagaService extends EventEmitter {
       return { ok: false, code: refusal, message: SEND_REFUSAL_TEXT[refusal] }
     }
     // a confirmação sem "Forçar envio" nunca vale fora do horário (mesmo que o diálogo tenha aberto dentro dele)
-    const outside = ownWindow ? this.outsideCampaignWindow() : this.outsideHours(this.settings.sendOptions().schedule)
+    const outside = ownWindow ? this.outsideCampaignWindow(ownWindow) : this.outsideHours(this.settings.sendOptions().schedule)
     if (outside && !bind.forced) {
       this.diag('send_outside_hours', `chat=${chatHash(jid)} confirmação sem forçar, fora do horário`)
       return { ok: false, code: 'outside_hours', message: outsideHoursText(outside) }

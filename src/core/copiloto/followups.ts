@@ -7,7 +7,7 @@
  * - Nunca há telefone em claro do lado do Copiloto: só hashes vêm e vão.
  */
 import { DRAFT_ID_RE } from '../../shared/send'
-import { CAMPAIGN_LIMITS, CONVO_LIMITS, FOLLOWUP_LIMITS, type ConvoGoal, type ConvoType, type FollowupStatus } from '../../shared/copiloto'
+import { CAMPAIGN_LIMITS, CAMPAIGN_WINDOW, CONVO_LIMITS, FOLLOWUP_LIMITS, type ConvoGoal, type ConvoType, type FollowupStatus } from '../../shared/copiloto'
 import { chatKey, isRosterHash, phoneVariants, rosterHash } from './identity'
 
 export type FollowupTarget = { kind: 'individual'; phone_hashes: string[] } | { kind: 'group'; chat_key: string }
@@ -61,6 +61,55 @@ export interface PendingCampaign {
   guidelines: string | null
   /** o `send_mode` como veio (só `confirm` vale por enquanto: qualquer outro valor também espera o mentor) */
   sendModeRaw: string | null
+  /** v0.15.1 (Adendo v2.3): a campanha do Copiloto a que o item pertence; null = não veio */
+  campaignId: string | null
+  /** v0.15.1: a janela de envio da campanha; null = sem janela (o ritmo da v0.15.0) */
+  sendWindow: SendWindow | null
+  /** v0.15.1: veio uma `send_window` e foi ignorada ('timezone': fuso diferente de America/Sao_Paulo) */
+  windowIgnored: 'invalid' | 'timezone' | null
+}
+
+/**
+ * v0.15.1 (Adendo v2.3): a janela de envio de uma campanha, em Brasília. `days`: dias ISO (1 = segunda … 7 = domingo),
+ * sem repetir e em ordem; `startMin`/`endMin`: minuto do dia (início < fim); `maxPerDay`: 1..200.
+ */
+export interface SendWindow {
+  days: number[]
+  startMin: number
+  endMin: number
+  maxPerDay: number
+}
+
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+const hhmmMin = (v: unknown): number | null => {
+  const m = typeof v === 'string' ? HHMM_RE.exec(v) : null
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null
+}
+
+/**
+ * v0.15.1: a `goal.send_window`. Ausente → `{window: null, ignored: null}`; fora do contrato (ou fuso diferente de
+ * America/Sao_Paulo) → a janela é ignorada (o item vale, com o ritmo da v0.15.0) e o motivo volta para o registro.
+ */
+export function parseSendWindow(v: unknown): { window: SendWindow | null; ignored: 'invalid' | 'timezone' | null } {
+  if (v === undefined || v === null) return { window: null, ignored: null }
+  const w = v as { days?: unknown; start?: unknown; end?: unknown; max_per_day?: unknown; timezone?: unknown }
+  if (typeof w !== 'object' || Array.isArray(w)) return { window: null, ignored: 'invalid' }
+  if (w.timezone !== CAMPAIGN_LIMITS.timeZone) return { window: null, ignored: 'timezone' }
+  const d = w.days
+  if (!Array.isArray(d) || d.length === 0 || d.length > 7 || !d.every((x) => Number.isInteger(x) && x >= 1 && x <= 7)) return { window: null, ignored: 'invalid' }
+  const startMin = hhmmMin(w.start)
+  const endMin = hhmmMin(w.end)
+  if (startMin === null || endMin === null || startMin >= endMin) return { window: null, ignored: 'invalid' }
+  const max = w.max_per_day
+  if (!Number.isInteger(max) || (max as number) < 1 || (max as number) > CAMPAIGN_WINDOW.maxPerDayMax) return { window: null, ignored: 'invalid' }
+  return { window: { days: [...new Set(d as number[])].sort((a, b) => a - b), startMin, endMin, maxPerDay: max as number }, ignored: null }
+}
+
+/** v0.15.1: o `goal.campaign_id` (texto curto); ausente ou em outro formato → null. */
+export function parseCampaignId(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const t = v.trim()
+  return t && t.length <= 100 && !/[\u0000-\u001f]/.test(t) ? t : null
 }
 
 /** Hashes de telefone por follow-up: as duas formas de cada número (mais que isso é engano do servidor). */
@@ -219,7 +268,7 @@ export function parseCampaign(v: unknown): PendingCampaign | null {
   if (typeof f.created_at !== 'string') return null
   const createdAt = Date.parse(f.created_at)
   if (!Number.isFinite(createdAt)) return null
-  const g = f.goal as { send_after?: unknown; end_day?: unknown; guidelines?: unknown; send_mode?: unknown } | null
+  const g = f.goal as { send_after?: unknown; end_day?: unknown; guidelines?: unknown; send_mode?: unknown; campaign_id?: unknown; send_window?: unknown } | null
   if (!g || typeof g !== 'object' || Array.isArray(g)) return null
   if (typeof g.send_after !== 'string') return null
   const sendAfter = Date.parse(g.send_after)
@@ -233,7 +282,9 @@ export function parseCampaign(v: unknown): PendingCampaign | null {
   const gl = typeof g.guidelines === 'string' ? g.guidelines.trim() : ''
   const guidelines = gl ? [...gl].slice(0, CONVO_LIMITS.guidelinesChars).join('') : null
   const sendModeRaw = typeof g.send_mode === 'string' ? g.send_mode.slice(0, 20) : null
-  return { id: f.id, target, text, author: a.author, createdAt, sendAfter, endDay, guidelines, sendModeRaw }
+  // v0.15.1: a janela da campanha fora do contrato não recusa o item (vale o ritmo da v0.15.0)
+  const sw = parseSendWindow(g.send_window)
+  return { id: f.id, target, text, author: a.author, createdAt, sendAfter, endDay, guidelines, sendModeRaw, campaignId: parseCampaignId(g.campaign_id), sendWindow: sw.window, windowIgnored: sw.ignored }
 }
 
 /** O pedido do `followups_pending`: com `accepts`, o Copiloto responde no formato v2 (onboarding, sumido e campanha). */

@@ -526,6 +526,16 @@ Sem as duas, continua o cartão de sempre, esperando o seu **Enviar**. Também:
 - Depois de **vincular o WhatsApp de novo** (QR Code), as campanhas das 24 horas seguintes ficam para a sua confirmação.
 - **Freio de segurança:** se o WhatsApp der qualquer sinal de excesso de envios ou de restrição da conta (ou se dois envios automáticos seguidos falharem), **todas as campanhas automáticas param**. Aparece no topo e em Configurações o aviso **"Campanhas automáticas pausadas: o WhatsApp sinalizou excesso de envios."** com o botão **Liberar**. Antes de liberar, espere algumas horas e confira se o WhatsApp do celular está normal.
 
+#### Janela de envio da campanha (versão 0.15.1)
+
+A equipe pode definir no Copiloto **quando** cada campanha sai: em quais dias da semana, em qual horário (por exemplo, de segunda a sexta, das 09:00 às 18:00) e **quantas por dia**. O SagaZap segue isso sozinho, e vale tanto para o seu **Enviar** quanto para o envio automático:
+
+- Fora dos dias ou do horário da campanha, ela espera o próximo dia da janela, pouco depois do início. Por segurança, nunca antes das 06:00 nem depois das 22:00.
+- No máximo o **limite por dia** da campanha (somando o que você enviou e o que saiu sozinho), com um intervalo entre os envios dela (por exemplo, 10 por dia das 09:00 às 18:00 = um a cada 54 minutos). Continuam valendo os 5 minutos entre quaisquer campanhas, as 40 automáticas por dia e o freio.
+- Ao clicar em **Enviar**, o cartão mostra quando sai: **Sai às 14:05** (hoje) ou **Sai 03/12 às 09:01** (outro dia). Pode aparecer também **Limite da campanha: 3/10 hoje**.
+- Se você disser **Sim** para enviar automaticamente as que já esperavam, elas também são espalhadas assim, alguns por dia (nunca todas de uma vez).
+- Se a equipe mudar a janela, as campanhas que ainda não saíram passam a seguir a nova. Sem janela definida, vale o de sempre (08:00–20:00).
+
 ## 5. O que significa a faixa de cima
 
 A faixa no topo mostra como o SagaZap está.
