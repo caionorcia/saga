@@ -462,6 +462,15 @@ Em **Configurações › Copiloto da Saga** há a opção **Enviar follow-ups do
 - Se o SagaZap não souber se uma mensagem saiu (a conexão caiu no meio), ele **não envia de novo sozinho**: o aviso volta a ser o de sempre, com **Conferir**.
 - Desligar a opção vale na hora: o que ainda não saiu fica esperando você, como antes. As mensagens que o Copiloto não marcar como automáticas continuam pedindo a sua confirmação. Ao ligar, só as mensagens que chegarem depois saem sozinhas; as que já estavam na conversa continuam esperando você. Se a equipe cancelar uma mensagem no Copiloto, ela some daqui e não sai.
 
+#### Respostas da caixa de entrada do Copiloto saem sozinhas (versão 0.15.2)
+
+As mensagens que você escreve no Copiloto (por exemplo, respondendo um mentorado pela caixa de entrada) agora saem **sozinhas**, sem você precisar abrir a conversa no SagaZap — desde que **Enviar follow-ups do Copiloto automaticamente** esteja ligada. Só ficam esperando o seu clique as que vierem marcadas no Copiloto para confirmação. Os acompanhamentos de onboarding e de sumido (escritos pela IA) continuam pedindo a sua confirmação.
+
+- Continuam valendo todas as travas: **horário de envio** do SagaZap (por padrão, segunda a sexta, das 9h às 18h), só para quem escreveu nos últimos 30 dias (se você responde alguém que acabou de escrever, passa), uma de cada vez, no máximo 30 por dia.
+- **Fora do horário de envio** a mensagem espera a abertura do próximo horário (7 a 25 minutos depois). Você vê isso na conversa — **📨 Follow-up do Copiloto: fora do horário de envio: sai sozinho amanhã às 09:14** — e em **Configurações › Copiloto da Saga**: **"2 mensagens do Copiloto esperando para sair sozinhas: a próxima sai às 09:14"**. Para mandar na hora, abra a conversa, clique em **Não enviar** e envie pela mensagem avulsa com **Forçar envio**; ou mude o horário de envio.
+- **Mensagens que já estavam esperando:** ao ligar a opção (ou, se ela já estava ligada, na primeira vez que abrir esta versão), o SagaZap pergunta **"Enviar automaticamente também as N mensagens do Copiloto que estão esperando?"**. **Sim**: as que você ainda não enviou nem recusou saem sozinhas, com as mesmas travas. **Só as novas**: elas continuam esperando o seu clique. Depois, em **Configurações › Copiloto da Saga**, o botão **Enviar automaticamente as N pendentes do Copiloto** faz o mesmo que o **Sim**.
+- **Freio de segurança:** se o WhatsApp der sinal de excesso de envios, param também estas mensagens (o aviso no topo passa a ser **"Envios automáticos pausados (campanhas e mensagens do Copiloto): …"**, com **Liberar**).
+
 #### Follow-ups de onboarding e de sumido (versão 0.10.0)
 
 Além da mensagem pronta (avulsa), o Copiloto agora pode mandar dois tipos de acompanhamento, sempre **no grupo do mentorado**:
@@ -524,7 +533,7 @@ Sem as duas, continua o cartão de sempre, esperando o seu **Enviar**. Também:
 - Logo antes de cada envio, o SagaZap confere com o Copiloto se a equipe não parou a campanha. Se o Copiloto não responder, **nada sai** e ele tenta de novo mais tarde.
 - **Desligar a opção** (ou o envio ao Copiloto) cancela na hora o que estava na fila automática; as campanhas voltam a ser cartões.
 - Depois de **vincular o WhatsApp de novo** (QR Code), as campanhas das 24 horas seguintes ficam para a sua confirmação.
-- **Freio de segurança:** se o WhatsApp der qualquer sinal de excesso de envios ou de restrição da conta (ou se dois envios automáticos seguidos falharem), **todas as campanhas automáticas param**. Aparece no topo e em Configurações o aviso **"Campanhas automáticas pausadas: o WhatsApp sinalizou excesso de envios."** com o botão **Liberar**. Antes de liberar, espere algumas horas e confira se o WhatsApp do celular está normal.
+- **Freio de segurança:** se o WhatsApp der qualquer sinal de excesso de envios ou de restrição da conta (ou se dois envios automáticos seguidos falharem), **todas as campanhas automáticas param**. Aparece no topo e em Configurações o aviso **"Envios automáticos pausados (campanhas e mensagens do Copiloto): o WhatsApp sinalizou excesso de envios."** com o botão **Liberar**. Antes de liberar, espere algumas horas e confira se o WhatsApp do celular está normal.
 
 #### Janela de envio da campanha (versão 0.15.1)
 

@@ -22,9 +22,13 @@ export interface PendingFollowup {
   createdAt: number
   /**
    * v1.2: o Copiloto marcou para envio automático (só quando o autor é administrador). Só vale com a opção "Enviar
-   * follow-ups do Copiloto automaticamente" ligada; ausente ou outro valor que não `true` = `false`.
+   * follow-ups do Copiloto automaticamente" ligada. v0.15.2 (v2.4, decisão do dono: o avulso do Copiloto é automático
+   * por padrão; criar no Copiloto é só do administrador): `auto_send` ausente (ou `null`) = `true`; só um valor
+   * explícito que não seja `true` (ex.: `false`) mantém o cartão.
    */
   autoSend: boolean
+  /** v0.15.2: veio `auto_send` explícito que não liga (ex.: `false`): cartão, e nunca adotado pelo "Sim" */
+  autoSendOff: boolean
 }
 
 /**
@@ -149,8 +153,11 @@ export function parseFollowup(v: unknown): PendingFollowup | null {
   if (typeof f.created_at !== 'string') return null
   const createdAt = Date.parse(f.created_at)
   if (!Number.isFinite(createdAt)) return null
-  // v2: avulso pode vir sem `auto_send` → false (só `true` liga)
-  return { id: f.id, target, text, author: a.author, createdAt, autoSend: f.auto_send === true }
+  // v0.15.2 (v2.4): o avulso do Copiloto é automático por padrão: sem `auto_send` (v1 ou v2) = automático (com a opção
+  // ligada e todas as travas do envio automático); só um `auto_send` explícito que não seja `true` mantém o cartão
+  const missing = f.auto_send === undefined || f.auto_send === null
+  const autoSend = f.auto_send === true || missing
+  return { id: f.id, target, text, author: a.author, createdAt, autoSend, autoSendOff: !autoSend }
 }
 
 /** Texto curto de uma linha (pendência, observação), cortado no limite; vazio → null. */

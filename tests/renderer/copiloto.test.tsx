@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { App } from '../../src/renderer/src/App'
 import { CopilotoSection } from '../../src/renderer/src/components/Copiloto'
 import { createFakeSaga, type FakeControl } from '../../src/renderer/src/dev/fakeSaga'
 
@@ -50,7 +51,7 @@ describe('Configurações › Copiloto: envio automático dos follow-ups (v0.8.0
     render(<CopilotoSection />)
     const toggle = (await screen.findByLabelText('Enviar follow-ups do Copiloto automaticamente')) as HTMLInputElement
     expect(toggle.checked).toBe(false)
-    expect(screen.getByText(/saem sem a tela de confirmação, só no horário de envio/)).toBeTruthy()
+    expect(screen.getByText(/saem sozinhas, sem abrir a conversa/)).toBeTruthy()
     fireEvent.click(toggle)
     await waitFor(() => expect(toggle.checked).toBe(true))
     expect(ctl.calls.filter((c) => c.method === 'copilotoSave').map((c) => c.args[0])).toContainEqual({ autoFollowups: true })
@@ -100,5 +101,70 @@ describe('Configurações › Copiloto: histórico dos grupos (v0.8.3)', () => {
     // em andamento: o botão espera
     expect((screen.getByRole('button', { name: 'Buscar no celular o histórico completo dos mentorados' }) as HTMLButtonElement).disabled).toBe(true)
     expect(ctl.calls.some((c) => c.method === 'copilotoFetchGroupHistory')).toBe(true)
+  })
+})
+
+describe('Configurações › Copiloto: mensagens do Copiloto que já esperavam (v0.15.2)', () => {
+  const saves = () => ctl.calls.filter((c) => c.method === 'copilotoSave').map((c) => c.args[0])
+
+  it('ligar com mensagens esperando pergunta "Enviar automaticamente também as N…?": "Sim" adota, "Só as novas" não', async () => {
+    for (const [button, expected] of [
+      ['Sim', { autoFollowups: true, adoptWaitingFollowups: true }],
+      ['Só as novas', { autoFollowups: true }]
+    ] as const) {
+      ctl = createFakeSaga({ followups: true })
+      window.saga = ctl.api
+      render(<CopilotoSection />)
+      const toggle = (await screen.findByLabelText('Enviar follow-ups do Copiloto automaticamente')) as HTMLInputElement
+      fireEvent.click(toggle)
+      const dialog = await screen.findByRole('dialog', { name: 'Enviar automaticamente também as 2 mensagens do Copiloto que estão esperando?' })
+      expect(saves()).toHaveLength(0)
+      fireEvent.click(within(dialog).getByRole('button', { name: button }))
+      await waitFor(() => expect(saves()).toEqual([expected]))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      cleanup()
+    }
+  })
+
+  it('sem mensagens esperando: liga direto, sem diálogo', async () => {
+    render(<CopilotoSection />)
+    fireEvent.click(await screen.findByLabelText('Enviar follow-ups do Copiloto automaticamente'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(saves()).toEqual([{ autoFollowups: true }]))
+  })
+
+  it('com a opção ligada e N > 0: botão "Enviar automaticamente as N pendentes do Copiloto"; some com N = 0', async () => {
+    ctl = createFakeSaga({ followups: true, autoFollowups: true })
+    window.saga = ctl.api
+    render(<CopilotoSection />)
+    const btn = await screen.findByRole('button', { name: 'Enviar automaticamente a pendente do Copiloto' })
+    expect(screen.getByText(/1 mensagem do Copiloto esperando para sair sozinha: a próxima sai/)).toBeTruthy()
+    fireEvent.click(btn)
+    await waitFor(() => expect(saves()).toEqual([{ adoptWaitingFollowups: true }]))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /pendentes? do Copiloto/ })).toBeNull())
+    expect(screen.getByText(/2 mensagens do Copiloto esperando para sair sozinhas/)).toBeTruthy()
+  })
+})
+
+describe('App: primeira abertura da v0.15.2 com a opção já ligada (v0.15.2)', () => {
+  for (const [button, value] of [
+    ['Sim', true],
+    ['Só as novas', false]
+  ] as const) {
+    it(`pergunta uma vez; "${button}" responde com adoptWaitingFollowups: ${value}`, async () => {
+      ctl = createFakeSaga({ state: { followupsAdoptPrompt: 3 } })
+      window.saga = ctl.api
+      render(<App />)
+      const dialog = await screen.findByRole('dialog', { name: 'Enviar automaticamente também as 3 mensagens do Copiloto que estão esperando?' })
+      fireEvent.click(within(dialog).getByRole('button', { name: button }))
+      await waitFor(() => expect(ctl.calls.filter((c) => c.method === 'copilotoSave').map((c) => c.args[0])).toEqual([{ adoptWaitingFollowups: value }]))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    })
+  }
+
+  it('sem o pedido: nenhum diálogo', async () => {
+    render(<App />)
+    await screen.findByRole('button', { name: /Configurações/ })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

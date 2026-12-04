@@ -125,6 +125,11 @@ export interface AppState {
   followupTestUntil?: number | null
   /** v0.15.0: as campanhas automáticas estão pausadas pelo freio (a barra mostra o aviso com "Liberar") */
   campaignBrake?: CampaignBrake | null
+  /**
+   * v0.15.2: na primeira abertura desta versão com "Enviar follow-ups do Copiloto automaticamente" já ligada, quantas
+   * mensagens do Copiloto não tocadas esperam você (o diálogo "Enviar automaticamente também…?"); 0/ausente = sem diálogo
+   */
+  followupsAdoptPrompt?: number
   /** o início do app falhou (mensagem curta, sem dados sensíveis): mostrar com "Tentar de novo" (`manualReconnect`) */
   startError?: string
 }

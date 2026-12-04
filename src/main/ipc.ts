@@ -217,6 +217,7 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
         ...(patch.autoCampaigns !== undefined ? { autoCampaigns: patch.autoCampaigns === true } : {}),
         ...(patch.releaseCampaignBrake === true ? { releaseCampaignBrake: true } : {}),
         ...(patch.adoptWaitingCampaigns === true ? { adoptWaitingCampaigns: true } : {}),
+        ...(typeof patch.adoptWaitingFollowups === 'boolean' ? { adoptWaitingFollowups: patch.adoptWaitingFollowups } : {}),
         ...(patch.followupTest !== undefined ? { followupTest: patch.followupTest === true } : {}),
         ...(patch.excludeGroup && typeof patch.excludeGroup === 'object'
           ? { excludeGroup: { jid: String(patch.excludeGroup.jid), excluded: patch.excludeGroup.excluded === true } }

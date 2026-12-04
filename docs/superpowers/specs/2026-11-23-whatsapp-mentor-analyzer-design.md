@@ -1140,3 +1140,17 @@ Contrato: Adendo v2 em `2026-11-26-copiloto-integration.md`. O que muda no app:
   `(fim − início) / max_per_day` (mín. 5 min) entre os dela, e 5 min de qualquer outra campanha; vãos entre horários
   reservados servem (campanhas se intercalam). Conferido de novo na hora de pôr na fila (`gate`) e no "digitando…".
 
+
+## v0.15.2 — avulso do Copiloto automático por padrão (Adendo v2.4)
+
+- Decisão do dono: avulso (v1.1 ou v2) sem `auto_send` (ou `null`) = automático; só um `auto_send` explícito que não
+  seja `true` mantém o cartão (`copiloto_followups.auto_send_off`, schema v33). Só com a opção ligada e com todas as
+  travas do envio automático (horário do app + 7–25 min, 30 dias → `fora_30_dias`, ritmo e tetos, 30/dia, consulta
+  antes de pôr na fila, nunca duas vezes, desconhecido nunca reenviado, espera de 24 h depois de vincular, a opção
+  conferida de novo). Onboarding/sumido continuam só com confirmação.
+- Adoção dos que já esperavam (`auto_adopted_at` vale como chegada): diálogo ao ligar a opção, uma vez na primeira
+  abertura da v0.15.2 com a opção já ligada (`copiloto.followupsAdoptAskedV0152`), e o botão das Configurações. Só os
+  não tocados (esperando; sem envio, tentativa, recusa, erro de envio nem `auto_send: false`).
+- O freio das campanhas automáticas também para os follow-ups automáticos (e é acionado com qualquer das duas opções
+  ligada). Fora do horário, a linha da conversa mostra "fora do horário de envio: sai sozinho …" e as Configurações, a
+  fila dos automáticos com a próxima hora.

@@ -248,7 +248,7 @@ function isCopilotoPatch(p: unknown): boolean {
   if (
     !isObj(p) ||
     Object.keys(p).length === 0 ||
-    !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest' || k === 'excludeGroup' || k === 'autoCampaigns' || k === 'releaseCampaignBrake' || k === 'adoptWaitingCampaigns')
+    !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest' || k === 'excludeGroup' || k === 'autoCampaigns' || k === 'releaseCampaignBrake' || k === 'adoptWaitingCampaigns' || k === 'adoptWaitingFollowups')
   )
     return false
   return (
@@ -258,6 +258,7 @@ function isCopilotoPatch(p: unknown): boolean {
     (p.autoCampaigns === undefined || isBool(p.autoCampaigns)) &&
     (p.releaseCampaignBrake === undefined || p.releaseCampaignBrake === true) &&
     (p.adoptWaitingCampaigns === undefined || (p.adoptWaitingCampaigns === true && p.autoCampaigns === true)) &&
+    (p.adoptWaitingFollowups === undefined || (isBool(p.adoptWaitingFollowups) && p.autoFollowups !== false)) &&
     (p.followupTest === undefined || isBool(p.followupTest)) &&
     (p.url === undefined || (isStr(p.url) && p.url.length <= COPILOTO_URL_MAX))
   )

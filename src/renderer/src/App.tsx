@@ -10,6 +10,7 @@ import { Suggestions, type DraftStore } from './components/Suggestions'
 import { ColumnDivider, useColumnWidths } from './columns'
 import { connAlert } from './format'
 import { CAMPAIGN_BRAKE_TEXT } from '../../shared/copiloto'
+import { AdoptFollowupsDialog } from './components/Copiloto'
 
 export function App() {
   const [state, setState] = useState<AppState | null>(null)
@@ -20,6 +21,8 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null)
   /** pedido da barra de status para a lista mostrar "Para responder" */
   const [viewRequest, setViewRequest] = useState<{ view: ContactView; seq: number } | undefined>(undefined)
+  /** v0.15.2: o diálogo da primeira abertura (mensagens do Copiloto esperando) fechado sem resposta nesta sessão */
+  const [adoptDismissed, setAdoptDismissed] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -72,6 +75,16 @@ export function App() {
         </p>
       )}
       {state.campaignBrake && <CampaignBrakeBar />}
+      {!adoptDismissed && (state.followupsAdoptPrompt ?? 0) > 0 && (
+        <AdoptFollowupsDialog
+          n={state.followupsAdoptPrompt!}
+          onClose={() => setAdoptDismissed(true)}
+          onChoose={(all) => {
+            setAdoptDismissed(true)
+            void window.saga.copilotoSave({ adoptWaitingFollowups: all }).catch(() => {})
+          }}
+        />
+      )}
       <RelinkPanel state={state} />
       {/* a tela de conversas continua montada (escondida) para não perder rascunhos nem a posição */}
       <Main

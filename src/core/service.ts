@@ -427,6 +427,7 @@ export class SagaService extends EventEmitter {
       rng,
       active: () => this.autoActive(),
       enabledAt: () => this.copiloto.autoFollowupsAt(),
+      braked: () => this.autoCampaigns.brake() !== null,
       checkCancelled: (id) => this.copiloto.checkCancelled(id),
       getBackoff: () => ({
         failures: Number(this.repo.getSetting('copiloto.autoPollFailures') ?? 0) || 0,
@@ -669,7 +670,8 @@ export class SagaService extends EventEmitter {
       else this.connOpenSince ??= clock.now()
       if (PERSISTED_STOPS.has(s)) repo.setSetting(STOPPED_STATE, s)
       // v0.15.0: conta restrita, ou conexão substituída/desconectada logo depois de um envio automático de campanha: freio
-      if (this.copiloto.autoCampaigns()) {
+      // (v0.15.2: também com os follow-ups automáticos ligados; o freio para os dois)
+      if (this.anyAutoOn()) {
         if (s === 'stopped_restricted') this.autoCampaigns.setBrake('restricted')
         else if ((s === 'stopped_logged_out' || s === 'stopped_replaced') && this.autoCampaigns.recentlyDispatched(clock.now()))
           this.autoCampaigns.setBrake(s === 'stopped_logged_out' ? 'logged_out' : 'replaced')
@@ -679,7 +681,7 @@ export class SagaService extends EventEmitter {
     // v0.15.0: o WhatsApp sinalizou excesso de envios ou restrição num envio (só o código): pausa as campanhas automáticas
     this.wa.on('sendSignal', (code: string) => {
       try {
-        if (this.copiloto.autoCampaigns() && typeof code === 'string') this.autoCampaigns.setBrake(code)
+        if (this.anyAutoOn() && typeof code === 'string') this.autoCampaigns.setBrake(code)
       } catch {
         // nunca atrapalha o envio
       }
@@ -887,7 +889,8 @@ export class SagaService extends EventEmitter {
       triage: this.repo.triageCounts(),
       sendHours: s.directSend ? this.outsideHours(s.sendSchedule) : null,
       followupTestUntil: this.copiloto.followupTestUntil(),
-      campaignBrake: this.copiloto.autoCampaigns() ? this.copiloto.campaignBrake() : null,
+      campaignBrake: this.anyAutoOn() ? this.copiloto.campaignBrake() : null,
+      followupsAdoptPrompt: this.copiloto.followupsAdoptPrompt(),
       ...(this.startError ? { startError: this.startError } : {})
     }
   }
@@ -1794,6 +1797,11 @@ export class SagaService extends EventEmitter {
 
   // --- follow-up com envio automático (v0.8.0, contrato v1.2) ---
 
+  /** v0.15.2: alguma opção de envio automático (follow-ups ou campanhas) ligada: os sinais do WhatsApp acionam o freio. */
+  private anyAutoOn(): boolean {
+    return this.copiloto.autoFollowups() || this.copiloto.autoCampaigns()
+  }
+
   /** A opção ligada, a integração ligada e o envio direto ligado. */
   private autoActive(): boolean {
     return this.copiloto.healthy() && this.copiloto.autoFollowups() && this.settings.sendOptions().enabled
@@ -1846,6 +1854,7 @@ export class SagaService extends EventEmitter {
     if (camp?.autoSent) return this.autoCampaigns.guard(camp)
     if (!s.auto) return null
     if (!this.autoActive()) return 'envio automático desligado'
+    if (this.autoCampaigns.brake()) return 'envios automáticos pausados'
     const f = this.repo.followups.bySendId(s.id)
     if (!f || f.status !== 'sending' || !f.autoSend || f.autoOff) return 'o follow-up não está mais para envio automático'
     return null
@@ -2344,7 +2353,7 @@ export class SagaService extends EventEmitter {
     if (!this.campaignAutoActive()) this.autoCampaigns.cancelQueued('envio automático das campanhas desligado')
     else this.convoTick()
     if (patch.autoCampaigns !== undefined) this.markState()
-    if (patch.followupTest !== undefined) this.markState()
+    if (patch.followupTest !== undefined || patch.autoFollowups !== undefined || patch.adoptWaitingFollowups !== undefined) this.markState()
     // envio automático desligado (ou a integração): o automático que está na fila não sai
     if (!this.autoActive()) this.expireAutoSends('envio automático desligado')
     else this.autoTick()

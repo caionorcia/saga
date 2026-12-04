@@ -199,6 +199,13 @@ export interface CopilotoStatus {
   campaignBrake: CampaignBrake | null
   /** v0.15.0: campanhas automáticas não tocadas esperando você (o "N" do diálogo ao ligar a opção); 0 = sem diálogo */
   campaignsAdoptable: number
+  /**
+   * v0.15.2: mensagens do Copiloto (avulso) não tocadas esperando você fora do envio automático (o "N" do diálogo ao ligar
+   * a opção e do botão "Enviar automaticamente as N pendentes do Copiloto"); 0 durante a espera de 24 h depois de vincular
+   */
+  followupsAdoptable: number
+  /** v0.15.2: os follow-ups no envio automático esperando a hora (quantos e a próxima hora marcada; null = sem hora) */
+  autoFollowupsQueue: { count: number; nextAt: number | null }
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
 }
@@ -246,6 +253,12 @@ export interface CopilotoPatch {
   releaseCampaignBrake?: boolean
   /** v0.15.0: junto com `autoCampaigns: true`, "Sim" no diálogo: as campanhas que já esperavam também saem sozinhas */
   adoptWaitingCampaigns?: boolean
+  /**
+   * v0.15.2: as mensagens do Copiloto (avulso) que já esperavam: `true` = "Sim" (entram no envio automático, com todas as
+   * travas; com a opção ligada, ou junto com `autoFollowups: true`), `false` = "Só as novas" (só responde o diálogo da
+   * primeira abertura)
+   */
+  adoptWaitingFollowups?: boolean
 }
 
 export type CopilotoSaveResult = { ok: true; status: CopilotoStatus } | { ok: false; message: string }
@@ -306,7 +319,8 @@ export const FOLLOWUP_AUTO = {
 } as const
 
 /** Por que um envio automático ainda não saiu (a linha de estado na conversa). */
-export type FollowupAutoWait = 'connection' | 'daily_cap' | 'no_hours' | 'busy' | 'copiloto' | null
+/** v0.15.2: `brake` = o freio dos envios automáticos; `outside_hours` = fora do horário de envio, sai na hora marcada */
+export type FollowupAutoWait = 'connection' | 'daily_cap' | 'no_hours' | 'busy' | 'copiloto' | 'brake' | 'outside_hours' | null
 
 /** v0.8.0: o envio automático de um follow-up, como a interface vê; null no follow-up = cartão da v1.1. */
 export interface FollowupAuto {
@@ -692,7 +706,7 @@ export interface CampaignBrake {
 }
 
 /** O aviso do freio (barra do topo e Configurações). */
-export const CAMPAIGN_BRAKE_TEXT = 'Campanhas automáticas pausadas: o WhatsApp sinalizou excesso de envios.'
+export const CAMPAIGN_BRAKE_TEXT = 'Envios automáticos pausados (campanhas e mensagens do Copiloto): o WhatsApp sinalizou excesso de envios.'
 
 export type CampaignAction = { kind: 'send'; text: string } | { kind: 'decline' } | { kind: 'cancel_send' }
 

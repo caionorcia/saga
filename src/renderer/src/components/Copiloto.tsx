@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CopilotoStatus } from '../../../shared/copiloto'
-import { CAMPAIGN_AUTO, CAMPAIGN_BRAKE_TEXT, COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine } from '../../../shared/copiloto'
+import { CAMPAIGN_AUTO, CAMPAIGN_BRAKE_TEXT, FOLLOWUP_AUTO, COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine } from '../../../shared/copiloto'
 import { formatDay, formatTime } from '../format'
 import { Group, Info } from './SettingsParts'
 import { MentorGroups } from './MentorGroups'
@@ -20,6 +20,8 @@ export function CopilotoSection() {
   const [confirmNew, setConfirmNew] = useState(false)
   /** v0.15.0: ao ligar "Enviar campanhas automaticamente" com campanhas automáticas já esperando: quantas (o diálogo) */
   const [adoptAsk, setAdoptAsk] = useState<number | null>(null)
+  /** v0.15.2: ao ligar "Enviar follow-ups do Copiloto automaticamente" com mensagens do Copiloto já esperando: quantas */
+  const [adoptFuAsk, setAdoptFuAsk] = useState<number | null>(null)
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -44,7 +46,7 @@ export function CopilotoSection() {
 
   if (!st) return null
 
-  const save = async (patch: { enabled?: boolean; url?: string; autoFollowups?: boolean; followupTest?: boolean; autoCampaigns?: boolean; releaseCampaignBrake?: true; adoptWaitingCampaigns?: true }) => {
+  const save = async (patch: { enabled?: boolean; url?: string; autoFollowups?: boolean; followupTest?: boolean; autoCampaigns?: boolean; releaseCampaignBrake?: true; adoptWaitingCampaigns?: true; adoptWaitingFollowups?: boolean }) => {
     setMsg(null)
     try {
       const r = await window.saga.copilotoSave(patch)
@@ -150,13 +152,44 @@ export function CopilotoSection() {
         </label>
         <p className="help check-help">Ao desligar, a fila deste computador é apagada. O que já foi enviado fica no Copiloto.</p>
         <label className="check">
-          <input type="checkbox" checked={st.autoFollowups} onChange={(e) => void save({ autoFollowups: e.target.checked })} />
+          <input
+            type="checkbox"
+            checked={st.autoFollowups}
+            onChange={(e) => {
+              // ligar com mensagens do Copiloto já esperando: pergunta se elas também saem sozinhas
+              if (e.target.checked && (st.followupsAdoptable ?? 0) > 0) setAdoptFuAsk(st.followupsAdoptable)
+              else void save({ autoFollowups: e.target.checked })
+            }}
+          />
           Enviar follow-ups do Copiloto automaticamente
         </label>
         <p className="help check-help">
-          Os follow-ups que o Copiloto marcar como automáticos saem sem a tela de confirmação, só no horário de envio e com
-          as travas de sempre (30 dias, ritmo, até 30 por dia); os outros continuam esperando você.
+          As mensagens que você escreve no Copiloto saem sozinhas, sem abrir a conversa (só as que vierem marcadas para
+          confirmação esperam você), no horário de envio e com as travas de sempre (30 dias, ritmo, até{' '}
+          {FOLLOWUP_AUTO.perDay} por dia). Fora do horário de envio, saem na abertura do próximo horário.
         </p>
+        {st.autoFollowups && st.autoFollowupsQueue && st.autoFollowupsQueue.count > 0 && (
+          <p className="help" role="status">
+            {autoFollowupsQueueLine(st.autoFollowupsQueue, st.campaignBrake !== null)}
+          </p>
+        )}
+        {st.autoFollowups && (st.followupsAdoptable ?? 0) > 0 && (
+          <p className="help">
+            <button type="button" className="btn btn-small" onClick={() => void save({ adoptWaitingFollowups: true })}>
+              {adoptButtonText(st.followupsAdoptable)}
+            </button>
+          </p>
+        )}
+        {adoptFuAsk !== null && (
+          <AdoptFollowupsDialog
+            n={adoptFuAsk}
+            onClose={() => setAdoptFuAsk(null)}
+            onChoose={(all) => {
+              setAdoptFuAsk(null)
+              void save(all ? { autoFollowups: true, adoptWaitingFollowups: true } : { autoFollowups: true })
+            }}
+          />
+        )}
         <label className="check">
           <input type="checkbox" checked={st.followupTestUntil !== null} onChange={(e) => void save({ followupTest: e.target.checked })} />
           Modo de teste dos follow-ups: cadência acelerada (1 dia = 2 minutos)
@@ -198,7 +231,7 @@ export function CopilotoSection() {
             }}
           />
         )}
-        {st.autoCampaigns && st.campaignBrake && (
+        {(st.autoCampaigns || st.autoFollowups) && st.campaignBrake && (
           <p className="campaign-brake" role="alert">
             {CAMPAIGN_BRAKE_TEXT}{' '}
             <button type="button" className="btn btn-small" onClick={() => void save({ releaseCampaignBrake: true })}>
@@ -382,3 +415,47 @@ export function AdoptCampaignsDialog({ n, onClose, onChoose }: { n: number; onCl
   )
 }
 
+/** v0.15.2: "Enviar automaticamente as N pendentes do Copiloto" (o botão das Configurações). */
+export function adoptButtonText(n: number): string {
+  return n === 1 ? 'Enviar automaticamente a pendente do Copiloto' : `Enviar automaticamente as ${n} pendentes do Copiloto`
+}
+
+const hhmm = (t: number) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+
+/** v0.15.2: a linha de estado dos follow-ups automáticos esperando a hora (o horário de envio do app vale para eles). */
+export function autoFollowupsQueueLine(q: { count: number; nextAt: number | null }, braked: boolean, now = Date.now()): string {
+  const what = q.count === 1 ? '1 mensagem do Copiloto esperando para sair sozinha' : `${q.count} mensagens do Copiloto esperando para sair sozinhas`
+  if (braked) return `${what} (pausadas pelo freio: clique em “Liberar”).`
+  if (q.nextAt === null || q.nextAt <= now) return `${what}: a próxima sai em instantes.`
+  const d = new Date(q.nextAt)
+  const n = new Date(now)
+  const sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()
+  const when = sameDay ? `às ${hhmm(q.nextAt)}` : `${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} às ${hhmm(q.nextAt)}`
+  return `${what}: a próxima sai ${when} (horário de envio do app).`
+}
+
+/** v0.15.2: "Enviar automaticamente também as N mensagens do Copiloto que estão esperando?" (Sim / Só as novas). */
+export function AdoptFollowupsDialog({ n, onClose, onChoose }: { n: number; onClose: () => void; onChoose: (all: boolean) => void }) {
+  const question =
+    n === 1 ? 'Enviar automaticamente também a mensagem do Copiloto que está esperando?' : `Enviar automaticamente também as ${n} mensagens do Copiloto que estão esperando?`
+  return (
+    <div className="overlay" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="adopt-followups-title">
+        <h2 id="adopt-followups-title">{question}</h2>
+        <p className="muted small">
+          São as que você escreveu no Copiloto e que ainda não foram enviadas, recusadas nem tentadas aqui. Saem com as
+          mesmas travas: no horário de envio, uma por vez com o intervalo normal, até {FOLLOWUP_AUTO.perDay} por dia, e cada
+          uma pode ser cancelada com “Não enviar” na conversa.
+        </p>
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={() => onChoose(false)}>
+            Só as novas
+          </button>
+          <button type="button" className="btn btn-primary" autoFocus onClick={() => onChoose(true)}>
+            Sim
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

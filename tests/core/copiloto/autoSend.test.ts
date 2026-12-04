@@ -255,11 +255,42 @@ describe('follow-up com envio automático no serviço (v0.8.0, contrato v1.2)', 
     rmSync(tmp, { recursive: true, force: true })
   })
 
-  it('auto_send ausente = false; o padrão da opção é desligado', async () => {
+  it('o padrão da opção é desligado; v0.15.2 (v2.4): auto_send ausente = automático (com a opção ligada, sai sozinho)', async () => {
     await startOpen()
     expect(service.copiloto.status().autoFollowups).toBe(false)
-    await withFollowups([item(FU, '5547999998888', undefined, 'Oi! Como foi a semana?')])
-    expect(repo.followups.get(FU)!.autoSend).toBe(false)
+    const text = 'Oi! Como foi a semana?'
+    await withFollowups([item(FU, '5547999998888', undefined, text)])
+    expect(repo.followups.get(FU)).toMatchObject({ autoSend: true, autoSendOff: false })
+    await drain(90_000)
+    expect(sentCount()).toBe(1)
+    expect(repo.sends.listForJid(JID)[0]).toMatchObject({ kind: 'avulsa', auto: true, forced: false })
+    const id = repo.sends.listForJid(JID)[0].msgIds[0]
+    await emit('messages.upsert', { messages: [wamsg({ id, fromMe: true, ts: clock.now(), text })] })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await report()
+    expect(updates).toContainEqual(expect.objectContaining({ id: FU, status: 'sent', final_text: text }))
+  })
+
+  it('v0.15.2: auto_send false explícito = cartão; a opção desligada = cartão (mesmo sem auto_send)', async () => {
+    await startOpen()
+    await withFollowups([item(FU, '5547999998888', false, 'Oi! Como foi a semana?')])
+    await drain(3 * MIN)
+    expect(await view(FU)).toMatchObject({ status: 'waiting', auto: null })
+    expect(writes()).toBe(0)
+    // nunca adotado: o "Sim" não muda o que veio marcado para confirmação
+    expect(service.copiloto.status().followupsAdoptable).toBe(0)
+    await service.copilotoSave({ adoptWaitingFollowups: true })
+    await drain(3 * MIN)
+    expect(await view(FU)).toMatchObject({ status: 'waiting', auto: null })
+    expect(writes()).toBe(0)
+  })
+
+  it('v0.15.2: sem auto_send e a opção desligada: cartão; nada sai', async () => {
+    await startOpen()
+    await withFollowups([item(FU, '5547999998888', undefined, 'Oi! Como foi a semana?')], { auto: false })
+    await drain(3 * MIN)
+    expect(await view(FU)).toMatchObject({ status: 'waiting', auto: null })
+    expect(writes()).toBe(0)
   })
 
   it('ligada + auto_send: envia sem tela, pelo caminho da avulsa (digitando, lida, sem citação, id do follow-up), uma vez, e relata "sent"', async () => {
@@ -530,6 +561,145 @@ describe('follow-up com envio automático no serviço (v0.8.0, contrato v1.2)', 
     await drain(2 * MIN)
     expect(sentCount()).toBe(0)
     expect((await view(FU))).toMatchObject({ status: 'waiting', auto: null })
+  })
+
+  describe('v0.15.2: mensagens do Copiloto que já esperavam (adoção)', () => {
+    const TEXT = 'Oi! Como foi a semana?'
+    const OLD_TEXT = 'Faz tempo! Tudo bem?'
+    const FU_OFF = '66666666-6666-4666-8666-666666666666'
+    const FU_DECL = '77777777-7777-4777-8777-777777777777'
+    /** os de antes: chegaram com a opção desligada (cartões); um marcado false e um recusado nunca são adotados */
+    async function waitingCards(): Promise<void> {
+      await withFollowups(
+        [item(FU, '5547999998888', undefined, TEXT), item(FU_OLD, '5511988887777', undefined, OLD_TEXT), item(FU_OFF, '5547999998888', false, 'x'), item(FU_DECL, '5547999998888', undefined, 'y')],
+        { auto: false }
+      )
+      expect(await service.followupDecline(FU_DECL, null)).toBe(true)
+      await drain(2 * MIN)
+      expect(writes()).toBe(0)
+    }
+
+    it('ligar com "Sim": os não tocados entram no envio automático (um por vez, cada um uma vez)', async () => {
+      await startOpen()
+      await waitingCards()
+      expect(service.copiloto.status().followupsAdoptable).toBe(2)
+      await service.copilotoSave({ autoFollowups: true, adoptWaitingFollowups: true })
+      expect(service.copiloto.status().followupsAdoptable).toBe(0)
+      expect((await view(FU))?.auto).toMatchObject({ state: 'scheduled' })
+      expect((await view(FU_OFF))?.auto).toBeNull()
+      await drain(3 * MIN)
+      expect(sentCount()).toBe(2)
+      expect(repo.sends.listForJid(JID)).toHaveLength(1)
+      expect(repo.sends.listForJid(OLD)).toHaveLength(1)
+      expect(repo.sends.listForJid(JID)[0]).toMatchObject({ auto: true, text: TEXT })
+      expect(repo.followups.get(FU_OFF)!.status).toBe('waiting')
+      expect(repo.followups.get(FU_DECL)!.status).toBe('declined')
+      await drain(10 * MIN)
+      expect(sentCount()).toBe(2)
+      // a primeira abertura já está respondida (ligou nesta versão)
+      expect((await service.getState()).followupsAdoptPrompt).toBe(0)
+    })
+
+    it('ligar com "Só as novas": continuam cartão; depois, o botão das Configurações adota', async () => {
+      await startOpen()
+      await waitingCards()
+      await service.copilotoSave({ autoFollowups: true })
+      await drain(3 * MIN)
+      expect(writes()).toBe(0)
+      expect(await view(FU)).toMatchObject({ status: 'waiting', auto: null })
+      expect(service.copiloto.status().followupsAdoptable).toBe(2)
+      await service.copilotoSave({ adoptWaitingFollowups: true })
+      await drain(3 * MIN)
+      expect(sentCount()).toBe(2)
+    })
+
+    it('primeira abertura da v0.15.2 com a opção já ligada: pergunta uma vez ("Só as novas" não adota; "Sim" adota)', async () => {
+      await startOpen()
+      await waitingCards()
+      // a opção foi ligada numa versão anterior (sem o diálogo): só a gravação, como estava no banco
+      repo.setSetting('copiloto.autoFollowups', '1')
+      repo.setSetting('copiloto.autoFollowupsAt', String(clock.now()))
+      expect((await service.getState()).followupsAdoptPrompt).toBe(2)
+      await service.copilotoSave({ adoptWaitingFollowups: false })
+      expect((await service.getState()).followupsAdoptPrompt).toBe(0)
+      await drain(3 * MIN)
+      expect(writes()).toBe(0)
+      // o botão das Configurações continua disponível
+      expect(service.copiloto.status().followupsAdoptable).toBe(2)
+      repo.deleteSetting('copiloto.followupsAdoptAskedV0152')
+      expect((await service.getState()).followupsAdoptPrompt).toBe(2)
+      await service.copilotoSave({ adoptWaitingFollowups: true })
+      expect((await service.getState()).followupsAdoptPrompt).toBe(0)
+      await drain(3 * MIN)
+      expect(sentCount()).toBe(2)
+    })
+
+    it('primeira abertura com a opção ligada e nada esperando: não pergunta (nem depois)', async () => {
+      await startOpen()
+      await withFollowups([])
+      repo.deleteSetting('copiloto.followupsAdoptAskedV0152')
+      expect((await service.getState()).followupsAdoptPrompt).toBe(0)
+      expect(repo.getSetting('copiloto.followupsAdoptAskedV0152')).toBe('1')
+    })
+
+    it('adotados seguem as travas: regra dos 30 dias (fora_30_dias), horário de envio (abertura + 7..25), cancelado lá não sai', async () => {
+      clock.advance(2 * DAY + 6 * 3_600_000) // quarta 19:00: fora do horário; OLD passou dos 30 dias
+      rngValue = 0.5
+      await startOpen()
+      await waitingCards()
+      await service.copilotoSave({ autoFollowups: true, adoptWaitingFollowups: true })
+      await drain(2 * MIN)
+      expect(sentCount()).toBe(0)
+      expect((await view(FU))?.auto).toMatchObject({ state: 'scheduled', at: local(27, 9, 16), wait: 'outside_hours' })
+      expect(service.copiloto.status().autoFollowupsQueue).toEqual({ count: 2, nextAt: local(27, 9, 16) })
+      clock.advance(local(27, 9, 10) - clock.now())
+      await drain(3 * MIN)
+      expect(sentCount()).toBe(0)
+      // o FU foi cancelado no Copiloto antes da hora: a consulta antes de pôr na fila pega
+      cancelled = [FU]
+      await drain(10 * MIN)
+      expect(repo.followups.get(FU)!.status).toBe('cancelled')
+      expect(repo.followups.get(FU_OLD)).toMatchObject({ status: 'failed', reason: 'fora_30_dias' })
+      await report()
+      expect(updates).toContainEqual({ id: FU_OLD, status: 'failed', final_text: null, sent_at: null, reason: 'fora_30_dias' })
+      expect(writes()).toBe(0)
+    })
+
+    it('depois de vincular de novo (espera de 24 h): sem diálogo e o "Sim" não adota', async () => {
+      await startOpen()
+      await waitingCards()
+      service.copiloto.holdAutoFollowups()
+      expect(service.copiloto.status().followupsAdoptable).toBe(0)
+      await service.copilotoSave({ autoFollowups: true, adoptWaitingFollowups: true })
+      await drain(5 * MIN)
+      expect(writes()).toBe(0)
+      expect(await view(FU)).toMatchObject({ status: 'waiting', auto: null })
+    })
+
+    it('freio dos envios automáticos: nada sai sozinho até "Liberar"', async () => {
+      await startOpen()
+      await withFollowups([item(FU, '5547999998888', undefined, TEXT)])
+      ;(service as any).autoCampaigns.setBrake('rate_limit')
+      expect((await service.getState()).campaignBrake).toMatchObject({ code: 'rate_limit' })
+      await drain(5 * MIN)
+      expect(writes()).toBe(0)
+      expect((await view(FU))?.auto).toMatchObject({ state: 'scheduled', wait: 'brake' })
+      await service.copilotoSave({ releaseCampaignBrake: true })
+      await drain(3 * MIN)
+      expect(sentCount()).toBe(1)
+    })
+
+    it('freio acionado com o automático na fila: não sai (conferido antes do "digitando…")', async () => {
+      await startOpen()
+      await withFollowups([item(FU, '5547999998888', undefined, TEXT)])
+      clock.advance(61_000)
+      await (service as any).autoFollowups.tick()
+      expect(repo.sends.listForJid(JID)[0]?.status).toBe('queued')
+      ;(service as any).autoCampaigns.setBrake('rate_limit')
+      await drain(2 * MIN)
+      expect(sentCount()).toBe(0)
+      expect(repo.sends.listForJid(JID)[0]).toMatchObject({ status: 'expired', error: 'envios automáticos pausados' })
+    })
   })
 
   describe('v1.2.1: cancelados informados', () => {

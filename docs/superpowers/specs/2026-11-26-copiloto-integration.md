@@ -243,7 +243,7 @@ Aprovado pelo mentor (único usuário do SagaZap):
   falharam ou foram recusados (com "dispensar"). A mensagem enviada continua visível na conversa.
 
 ## Implementação no SagaZap (v0.8.0)
-- `auto_send` ausente, `null` ou de outro tipo = `false`. Guardado no primeiro recebimento (dedupe pelo `id`).
+- `auto_send` ausente, `null` ou de outro tipo = `false`. Guardado no primeiro recebimento (dedupe pelo `id`). **Mudou na v2.4**: ausente/`null` = `true` (ver o Adendo v2.4).
 - A opção fica em Configurações › Copiloto da Saga (`copiloto.autoFollowups`). O envio automático confere por dentro
   com o mesmo `prepareSend` e o mesmo token de uso único do `sendAvulsa` (id do follow-up = id do rascunho) e marca o
   envio como automático (`sends.auto`); o `executeSend` confere de novo a opção, a integração e o follow-up antes do
@@ -453,7 +453,7 @@ O mesmo formato, mais campos opcionais:
 
 ## Implementação no SagaZap (v0.10.0)
 - Toda busca (`followups_pending`, inclusive a conferência antes do envio automático) manda `accepts`. Resposta sem
-  `version: 2` é lida como v1.1. Avulso v2 sem `auto_send` = `false` (com o campo, vale a v1.2). `stopped` é tratado
+  `version: 2` é lida como v1.1. Avulso v2 sem `auto_send` = `false` (com o campo, vale a v1.2; **mudou na v2.4**: ausente = `true`). `stopped` é tratado
   como `cancelled_ids` (que continua aceito), e vale também para as conversas. Tipo desconhecido, onboarding/sumido fora
   de grupo ou `goal` fora do formato (link que não é https, cadência fora de ordem, pendência que não é texto) = item
   inválido. Sumido nunca tem pendências. (A cadência padrão por tipo saiu no Adendo v2.1.)
@@ -812,3 +812,36 @@ Aprovado pelo mentor (opção "respeitar o limite também para o que já foi ent
   "Sim" da adoção; "Limite da campanha: X/Y hoje" no cartão e na linha automática; a linha das Configurações mostra o
   próximo envio marcado (confirmado ou automático), com a data quando não é hoje.
 
+# Adendo v2.4 — avulso do Copiloto é automático por padrão (2026-12-04)
+
+Decisão do dono (regra: "Quando vier do Copiloto tem que ser enviado automaticamente, sem que eu tenha que abrir pra
+enviar."). O Copiloto agora tem uma caixa de entrada em que o dono responde os mentorados; cada resposta vira um
+follow-up `avulso` entregue pelo `followups_pending`. O servidor deixou de mandar `auto_send` em todos os itens
+(migration `20261203110000_sagazap_v23_janela_no_goal.sql` do Copiloto), e criar avulso no Copiloto é só do
+administrador.
+
+- Em item avulso (v1.1 sem `type` ou v2 `type: "avulso"`): **`auto_send` ausente ou `null` = `true`**. Só um valor
+  explícito que não seja `true` (ex.: `false`) mantém o cartão de confirmação. O Copiloto pode continuar sem mandar o
+  campo; para pedir confirmação num item, manda `auto_send: false`.
+- Continua valendo só com a opção "Enviar follow-ups do Copiloto automaticamente" ligada (desligada = cartão) e só
+  para o que chegou depois de ligar (ou foi adotado, abaixo).
+- Todas as travas do envio automático continuam: horário de envio do app (fora dele, a abertura + 7–25 min sorteados,
+  nunca na abertura), regra dos 30 dias na conversa individual (barrou → `failed` com `fora_30_dias`, como hoje),
+  ritmo de 30–90 s e tetos do WhatsApp, até 30 automáticos por dia, consulta nova do `followups_pending` antes de pôr
+  na fila (cancelado lá não sai), nunca duas vezes, estado desconhecido nunca reenviado, espera de 24 h depois de
+  vincular de novo, a opção conferida de novo antes do "digitando…" e antes de enviar.
+- **Freio:** o freio das campanhas automáticas (sinal do WhatsApp de excesso de envios ou restrição) passa a valer para
+  os dois: com ele acionado, nenhum follow-up sai sozinho até o mentor clicar em "Liberar"; os sinais acionam o freio
+  com qualquer das duas opções automáticas ligada.
+- Onboarding e sumido (mensagens redigidas pela IA) continuam só com confirmação: esta regra é só do avulso.
+
+## Implementação no SagaZap (v0.15.2)
+- O que já esperava como cartão (chegou sem o campo antes desta versão, ou antes de ligar a opção): ao ligar a opção
+  com N > 0, o diálogo "Enviar automaticamente também as N mensagens do Copiloto que estão esperando?" (Sim / Só as
+  novas). Com a opção já ligada, o mesmo diálogo uma vez na primeira abertura desta versão (se N > 0). Nas
+  Configurações, o botão "Enviar automaticamente as N pendentes do Copiloto" (opção ligada e N > 0).
+- "Sim" adota só os não tocados: esperando, nunca enviados, tentados, recusados nem com erro de envio, sem
+  `auto_send: false` explícito (coluna `auto_send_off`, schema v33). A hora da adoção (`auto_adopted_at`) vale como
+  chegada (a espera de 24 h depois de vincular de novo continua valendo: durante ela, N = 0).
+- Visível: na conversa, "fora do horário de envio: sai sozinho amanhã às HH:MM"; nas Configurações, "N mensagens do
+  Copiloto esperando para sair sozinhas: a próxima sai às HH:MM (horário de envio do app)".

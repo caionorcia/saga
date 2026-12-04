@@ -17,14 +17,19 @@
  *   WhatsApp), uma consulta nova do `followups_pending`; cancelado lá → não sai. Sem resposta válida → nada sai e TODOS
  *   os automáticos esperam 5 → 10 → 20 → 30 min (volta ao começo na primeira resposta boa). Com o limitador livre na
  *   hora da consulta, o job roda logo em seguida: a consulta fica a segundos do "digitando…".
- * - **Só o que chegou depois de ligar a opção** sai sozinho; o que já estava aqui continua como cartão.
+ * - **Só o que chegou depois de ligar a opção** sai sozinho; o que já estava aqui continua como cartão, a não ser que o
+ *   mentor o adote ("Sim" no diálogo ao ligar, na primeira abertura da v0.15.2 ou o botão das Configurações): a hora da
+ *   adoção vale como chegada (a espera de 24 h depois de vincular de novo continua valendo sobre ela).
+ * - **v0.15.2 (v2.4):** o avulso do Copiloto sem `auto_send` é automático por padrão (só `auto_send: false` mantém o
+ *   cartão). **Freio:** com o freio dos envios automáticos acionado (o WhatsApp sinalizou excesso de envios ou
+ *   restrição), nenhum follow-up sai sozinho até o mentor clicar em "Liberar".
  * - **Nunca reenvia no escuro:** um envio automático que ficou de estado desconhecido encerra o automático daquele
  *   item (volta ao cartão da v1.1, com "Conferir"); um que não chegou a sair (expirou, falhou antes do envio) tenta de
  *   novo no máximo 3 vezes, sempre com as mesmas regras.
  */
 import type { Clock } from '../clock'
 import type { Repo } from '../db/repo'
-import type { FollowupRow } from '../db/followupRepo'
+import { followupArrivedAt, type FollowupRow } from '../db/followupRepo'
 import type { SendRow } from '../db/sendRepo'
 import { FOLLOWUP_AUTO, type FollowupAuto, type FollowupAutoWait } from '../../shared/copiloto'
 import { isWithinSendHours, nextSendWindow, parseHHMM, type SendSchedule } from '../../shared/sendHours'
@@ -84,8 +89,10 @@ export interface AutoSendDeps {
   rng: () => number
   /** a opção ligada, a integração ligada e saudável (sem código recusado) e o envio direto ligado */
   active(): boolean
-  /** quando a opção foi ligada (epoch ms): só os recebidos depois disso saem sozinhos */
+  /** quando a opção foi ligada (epoch ms): só os recebidos (ou adotados) depois disso saem sozinhos */
   enabledAt(): number
+  /** v0.15.2: o freio dos envios automáticos acionado (o mesmo das campanhas): nada sai sozinho */
+  braked(): boolean
   schedule(): SendSchedule
   /** WhatsApp conectado e estável, sem "Pausar tudo" nem parada guardada */
   ready(): boolean
@@ -123,12 +130,12 @@ export class FollowupAutoSender {
 
   /** Pode pôr um automático na fila agora (conexão estável, nada na fila, limitador livre já, sem espera do Copiloto)? */
   private canDispatch(now: number): boolean {
-    return this.deps.ready() && !this.deps.busy() && this.deps.limiterAt(now) <= now && now >= this.deps.getBackoff().until
+    return this.deps.ready() && !this.deps.braked() && !this.deps.busy() && this.deps.limiterAt(now) <= now && now >= this.deps.getBackoff().until
   }
 
   /** O item ainda pode sair agora (esperando, recebido com a opção ligada, horário chegou, dentro do limite do dia)? */
   private dueItem(f: FollowupRow, now: number, today: number): boolean {
-    if (f.status !== 'waiting' || !f.autoSend || f.autoOff || f.receivedAt < this.deps.enabledAt() || f.autoAttempts >= FOLLOWUP_AUTO.maxAttempts) return false
+    if (f.status !== 'waiting' || !f.autoSend || f.autoOff || followupArrivedAt(f) < this.deps.enabledAt() || f.autoAttempts >= FOLLOWUP_AUTO.maxAttempts) return false
     const plan = autoPlan(this.deps.schedule(), now, f.autoAt, this.deps.rng)
     return plan.due && today < FOLLOWUP_AUTO.perDay
   }
@@ -223,13 +230,16 @@ export class FollowupAutoSender {
 
   /** O envio automático de um follow-up para a interface; null = cartão da v1.1. */
   view(f: FollowupRow): FollowupAuto | null {
-    if (!f.autoSend || f.autoOff || !this.deps.active() || f.receivedAt < this.deps.enabledAt()) return null
+    if (!f.autoSend || f.autoOff || !this.deps.active() || followupArrivedAt(f) < this.deps.enabledAt()) return null
     const now = this.deps.clock.now()
     if (f.status === 'waiting') {
       const schedule = this.deps.schedule()
       const due = f.autoAt === null || f.autoAt <= now
       let wait: FollowupAutoWait = null
       if (f.autoAt === null && schedule.enabled && !isWithinSendHours(schedule, now) && nextSendWindow(schedule, now) === null) wait = 'no_hours'
+      else if (this.deps.braked()) wait = 'brake'
+      // v0.15.2: fora do horário de envio do app, a hora marcada fica visível ("fora do horário de envio: sai …")
+      else if (!due && schedule.enabled && !isWithinSendHours(schedule, now)) wait = 'outside_hours'
       else if (due && !this.deps.ready()) wait = 'connection'
       else if (due && now < this.deps.getBackoff().until) wait = 'copiloto'
       else if (due && this.deps.busy()) wait = 'busy'

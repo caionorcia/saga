@@ -42,12 +42,19 @@ describe('follow-ups: leitura da fila do Copiloto', () => {
     expect(parseFollowup(item(F1, individual([ANA_PHONE]), 'oi', { author: null }))?.author).toBeNull()
   })
 
-  it('v1.2 auto_send: só true vale; ausente, null ou outro tipo = false (o item continua valendo)', () => {
+  it('v0.15.2 (v2.4) auto_send: ausente ou null = automático; true liga; false (ou outro tipo) = cartão (o item continua valendo)', () => {
     const base = item(F1, individual([ANA_PHONE]))
-    expect(parseFollowup(base)?.autoSend).toBe(false)
-    expect(parseFollowup({ ...base, auto_send: true })?.autoSend).toBe(true)
-    expect(parseFollowup({ ...base, auto_send: false })?.autoSend).toBe(false)
-    for (const v of [null, 'true', 1, {}]) expect(parseFollowup({ ...base, auto_send: v })?.autoSend).toBe(false)
+    expect(base).not.toHaveProperty('auto_send')
+    expect(parseFollowup(base)).toMatchObject({ autoSend: true, autoSendOff: false })
+    expect(parseFollowup({ ...base, auto_send: null })).toMatchObject({ autoSend: true, autoSendOff: false })
+    expect(parseFollowup({ ...base, auto_send: true })).toMatchObject({ autoSend: true, autoSendOff: false })
+    expect(parseFollowup({ ...base, auto_send: false })).toMatchObject({ autoSend: false, autoSendOff: true })
+    for (const v of ['true', 1, {}]) expect(parseFollowup({ ...base, auto_send: v })).toMatchObject({ autoSend: false, autoSendOff: true })
+    // v1 (sem `type`) e v2 (`type: "avulso"`): a mesma regra
+    expect(parsePending({ version: 1, followups: [base] })?.items[0]).toMatchObject({ autoSend: true })
+    expect(parsePending({ version: 2, followups: [{ ...base, type: 'avulso' }] })?.items[0]).toMatchObject({ autoSend: true })
+    expect(parsePending({ version: 2, followups: [{ ...base, type: 'avulso', auto_send: false }] })?.items[0]).toMatchObject({ autoSend: false, autoSendOff: true })
+    expect(parsePending({ version: 1, followups: [{ ...base, auto_send: false }] })?.items[0]).toMatchObject({ autoSend: false })
   })
 
   it('v1.2.1 cancelled_ids: ausente → []; só ids no formato; repetidos uma vez', () => {

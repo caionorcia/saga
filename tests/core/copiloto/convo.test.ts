@@ -24,15 +24,18 @@ describe('contrato v2: followups_pending', () => {
     expect(JSON.parse(PENDING_REQUEST)).toEqual({ version: 1, action: 'followups_pending', accepts: ['onboarding', 'sumido', 'campanha'] })
   })
 
-  it('v2: avulso, onboarding e sumido; stopped junta com cancelled_ids; avulso sem auto_send = false', () => {
+  it('v2: avulso, onboarding e sumido; stopped junta com cancelled_ids; avulso sem auto_send = automático (v2.4)', () => {
     const avulso = { id: ID2, type: 'avulso', target: group, text: 'Oi!', author: null, created_at: iso, goal: null }
     const r = parsePending({ version: 2, followups: [avulso, sumido()], stopped: [ID2, 'x'], cancelled_ids: [ID] })
     expect(r?.version).toBe(2)
-    expect(r?.items).toEqual([expect.objectContaining({ id: ID2, text: 'Oi!', autoSend: false })])
+    expect(r?.items).toEqual([expect.objectContaining({ id: ID2, text: 'Oi!', autoSend: true })])
     expect(r?.convos).toEqual([expect.objectContaining({ id: ID, type: 'sumido', goal: expect.objectContaining({ schedulingLink: LINK, cadenceDays: [0, 2, 5, 10] }) })])
     expect(r?.cancelledIds.sort()).toEqual([ID, ID2].sort())
-    // avulso v2 com auto_send presente continua valendo
+    // avulso v2 com auto_send presente continua valendo; só `false` explícito fica cartão
     expect(parsePending({ version: 2, followups: [{ ...avulso, auto_send: true }] })?.items[0].autoSend).toBe(true)
+    expect(parsePending({ version: 2, followups: [{ ...avulso, auto_send: false }] })?.items[0].autoSend).toBe(false)
+    // onboarding/sumido continuam só com confirmação (sem envio automático)
+    expect(r?.convos[0]).not.toHaveProperty('autoSend')
   })
 
   it('v1.1 (sem version 2): só avulso; um item com tipo de conversa fica de fora; stopped é ignorado', () => {

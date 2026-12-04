@@ -334,6 +334,10 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     for (const f of followups) {
       f.auto = copiloto.autoFollowups && copiloto.enabled && autoMarked.has(f.id) && f.status === 'waiting' ? { state: 'scheduled', at: autoAt, wait: null, canCancel: true } : null
     }
+    // v0.15.2: os que esperam a hora (Configurações) e os que esperam você (o "N" do diálogo e do botão)
+    const scheduled = followups.filter((f) => f.auto?.state === 'scheduled').length
+    copiloto.autoFollowupsQueue = { count: scheduled, nextAt: scheduled ? autoAt : null }
+    copiloto.followupsAdoptable = followups.filter((f) => f.status === 'waiting' && !autoMarked.has(f.id) && f.sendId === null).length
   }
   /** v0.14.0: campanha no privado de exemplo (texto fictício) */
   const campaigns: CampaignView[] = opts.campaign
@@ -632,6 +636,8 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     autoCampaigns: false,
     campaignBrake: null,
     campaignsAdoptable: 0,
+    followupsAdoptable: 0,
+    autoFollowupsQueue: { count: 0, nextAt: null },
     groupRepair: null,
     groupRepairPending: false,
     senderRepair: null,
@@ -1145,6 +1151,12 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         Object.assign(copiloto, { enabled: true, rosterSize: 24, rosterAt: now, chats: 5, pending: 37, lastSentAt: now - 60_000 })
       } else if (patch.enabled === false) Object.assign(copiloto, { enabled: false, pending: 0, chats: 0, lastError: null, lastErrorAt: null })
       if (patch.autoFollowups !== undefined) copiloto.autoFollowups = patch.autoFollowups
+      // v0.15.2: "Sim" (ou o botão das Configurações): as mensagens do Copiloto que esperavam entram no envio automático
+      if (patch.adoptWaitingFollowups === true && copiloto.autoFollowups) for (const f of followups) if (f.status === 'waiting') autoMarked.add(f.id)
+      if (patch.adoptWaitingFollowups !== undefined && state.followupsAdoptPrompt) {
+        state.followupsAdoptPrompt = 0
+        emitState()
+      }
       if (patch.autoCampaigns !== undefined) copiloto.autoCampaigns = patch.autoCampaigns
       if (patch.autoCampaigns === true) {
         if (patch.adoptWaitingCampaigns) adoptedCampaigns = true

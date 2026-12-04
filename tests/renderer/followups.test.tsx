@@ -137,5 +137,10 @@ describe('Follow-up com envio automático (v0.8.0)', () => {
     expect(autoStatusText({ state: 'scheduled', at: null, wait: 'connection', canCancel: true })).toMatch(/WhatsApp estiver conectado/)
     expect(autoStatusText({ state: 'scheduled', at: null, wait: 'copiloto', canCancel: true })).toMatch(/Copiloto responder/)
     expect(autoStatusText({ state: 'scheduled', at, wait: null, canCancel: true }, new Date(2026, 10, 26, 9, 0).getTime())).toBe('envio automático às 14:05')
+    // v0.15.2: fora do horário de envio, a hora marcada fica visível; o freio também
+    expect(autoStatusText({ state: 'scheduled', at, wait: 'outside_hours', canCancel: true }, new Date(2026, 10, 25, 19, 0).getTime())).toBe(
+      'fora do horário de envio: sai sozinho amanhã às 14:05'
+    )
+    expect(autoStatusText({ state: 'scheduled', at, wait: 'brake', canCancel: true })).toMatch(/pausado/)
   })
 })

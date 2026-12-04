@@ -106,6 +106,8 @@ export const COPILOTO_KEYS = {
   senderRepairResult: 'copiloto.senderRepairResult',
   /** v0.8.3: até quando (epoch ms) os follow-ups recebidos ficam para a confirmação, por causa de um histórico importado */
   autoHoldUntil: 'copiloto.autoHoldUntil',
+  /** v0.15.2: o diálogo das mensagens do Copiloto que já esperavam foi respondido (ou não precisou) nesta versão ('1') */
+  followupsAdoptAsked: 'copiloto.followupsAdoptAskedV0152',
   /** v0.9.0: pesquisas do Copiloto respondidas (JSON `{day, count, lastAt}`: só contagens, nunca o texto procurado) */
   searchStats: 'copiloto.searchStats',
   /** v0.10.0: "Modo de teste dos follow-ups" ligado até (epoch ms) */
@@ -485,6 +487,8 @@ export class CopilotoSync {
       autoCampaigns: this.autoCampaigns(),
       campaignBrake: this.campaignBrake(),
       campaignsAdoptable: this.campaignsAdoptable(),
+      followupsAdoptable: this.followupsAdoptable(),
+      autoFollowupsQueue: this.autoFollowupsQueue(),
       membership: this.membership.view()
     }
   }
@@ -498,6 +502,36 @@ export class CopilotoSync {
     const hold = Number(this.repo.getSetting(K.autoHoldUntil) ?? 0) || 0
     if (hold > this.deps.clock.now()) return 0
     return this.repo.campaigns.countAdoptable()
+  }
+
+  /**
+   * v0.15.2: quantas mensagens do Copiloto (avulso) não tocadas esperam o mentor fora do envio automático (o "N" do
+   * diálogo ao ligar a opção e do botão das Configurações). 0 durante a espera de 24 h depois de vincular de novo (lá a
+   * adoção não valeria).
+   */
+  followupsAdoptable(): number {
+    const hold = Number(this.repo.getSetting(K.autoHoldUntil) ?? 0) || 0
+    if (hold > this.deps.clock.now()) return 0
+    return this.repo.followups.countAdoptable(this.autoFollowups() ? this.autoFollowupsAt() : Infinity)
+  }
+
+  /**
+   * v0.15.2: o diálogo da primeira abertura desta versão: com a opção já ligada e N > 0, o N (uma vez: até o mentor
+   * responder). Com N = 0 nesta primeira vez, não pergunta mais (o que chegar depois já é automático por padrão).
+   */
+  followupsAdoptPrompt(): number {
+    if (!this.enabled() || !this.autoFollowups() || this.repo.getSetting(K.followupsAdoptAsked) === '1') return 0
+    const n = this.followupsAdoptable()
+    if (n === 0) this.repo.setSetting(K.followupsAdoptAsked, '1')
+    return n
+  }
+
+  /** v0.15.2: os follow-ups no envio automático esperando a hora: quantos e a próxima hora marcada. */
+  private autoFollowupsQueue(): { count: number; nextAt: number | null } {
+    if (!this.autoFollowups()) return { count: 0, nextAt: null }
+    const list = this.repo.followups.listAutoWaiting(this.autoFollowupsAt())
+    const ats = list.map((f) => f.autoAt).filter((x): x is number => x !== null)
+    return { count: list.length, nextAt: ats.length ? Math.min(...ats) : null }
   }
 
   /** v0.15.0: o freio das campanhas automáticas (gravado pelo envio automático das campanhas). */
@@ -615,8 +649,10 @@ export class CopilotoSync {
     if (patch.autoFollowups !== undefined && patch.autoFollowups !== this.autoFollowups()) {
       if (patch.autoFollowups) {
         this.repo.setSetting(K.autoFollowups, '1')
-        // os que já estavam aqui (mostrados como cartão) continuam esperando o mentor
+        // os que já estavam aqui (mostrados como cartão) continuam esperando o mentor, a não ser que ele diga "Sim" no
+        // diálogo (`adoptWaitingFollowups`, logo abaixo); ligar nesta versão já responde o diálogo da primeira abertura
         this.repo.setSetting(K.autoFollowupsAt, String(this.deps.clock.now()))
+        this.repo.setSetting(K.followupsAdoptAsked, '1')
       } else {
         this.repo.setSetting(K.autoFollowups, '0')
         // ligada de novo, escolhe outros horários (com as mesmas regras)
@@ -624,6 +660,16 @@ export class CopilotoSync {
       }
       this.repo.logEvent('copiloto_auto', patch.autoFollowups ? 'envio automático dos follow-ups ligado' : 'envio automático dos follow-ups desligado')
       this.deps.onFollowups?.()
+    }
+    // v0.15.2: as mensagens do Copiloto que já esperavam ("Sim" / "Só as novas" no diálogo, ou o botão das Configurações)
+    if (patch.adoptWaitingFollowups !== undefined) {
+      this.repo.setSetting(K.followupsAdoptAsked, '1')
+      if (patch.adoptWaitingFollowups === true && this.autoFollowups()) {
+        const now = this.deps.clock.now()
+        const n = this.followupsAdoptable() > 0 ? this.repo.followups.adoptWaiting(now, this.autoFollowupsAt()) : 0
+        this.repo.logEvent('copiloto_auto', `mensagens do Copiloto que já esperavam adotadas no envio automático: ${n}`)
+        this.deps.onFollowups?.()
+      }
     }
     if (patch.autoCampaigns !== undefined && patch.autoCampaigns !== this.autoCampaigns()) {
       if (patch.autoCampaigns) {

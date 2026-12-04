@@ -33,7 +33,31 @@ export interface FollowupRow {
   /** o envio automático deste item acabou (desconhecido, falhou, tentativas demais): segue como na v1.1 */
   autoOff: boolean
   autoAttempts: number
+  /** v0.15.2: o Copiloto mandou `auto_send` explícito que não liga (cartão; nunca adotado) */
+  autoSendOff: boolean
+  /** v0.15.2: adotado no envio automático ("Sim" no diálogo ou o botão das Configurações), epoch ms; null = não */
+  autoAdoptedAt: number | null
 }
+
+/**
+ * v0.15.2: a "chegada" para a regra "só os recebidos depois de ligar": a hora em que chegou ou, se o mentor adotou os
+ * que esperavam, a hora da adoção (a espera de 24 h depois de vincular de novo continua valendo sobre ela).
+ */
+export function followupArrivedAt(f: Pick<FollowupRow, 'receivedAt' | 'autoAdoptedAt'>): number {
+  return Math.max(f.receivedAt, f.autoAdoptedAt ?? -Infinity)
+}
+
+/**
+ * v0.15.2: os avulsos que esperam o mentor sem terem sido tocados (nunca enviados, tentados, recusados nem com erro de
+ * envio; sem `auto_send` explícito desligado) e que ainda não estão no envio automático: os que o "Sim" adota. `?1` =
+ * desde quando valem os automáticos (Infinity/MAX = a opção desligada: nenhum está no envio automático).
+ */
+const ADOPTABLE = `local_status = 'waiting' AND jid IS NOT NULL AND auto_send_off = 0 AND auto_off = 0 AND auto_attempts = 0
+  AND final_text IS NULL AND send_error IS NULL AND send_id IS NULL
+  AND NOT (auto_send = 1 AND MAX(received_at, COALESCE(auto_adopted_at, received_at)) >= ?)
+  AND NOT EXISTS (SELECT 1 FROM sends s WHERE s.kind = 'avulsa' AND s.jid = copiloto_followups.jid AND s.idem_key LIKE 'avulsa:' || copiloto_followups.jid || ':' || copiloto_followups.id || ':%')`
+
+const sinceArg = (since: number) => (Number.isFinite(since) ? since : Number.MAX_SAFE_INTEGER)
 
 function toRow(r: Row): FollowupRow {
   return {
@@ -58,7 +82,9 @@ function toRow(r: Row): FollowupRow {
     autoSend: r.auto_send === 1,
     autoAt: r.auto_at ?? null,
     autoOff: r.auto_off === 1,
-    autoAttempts: r.auto_attempts ?? 0
+    autoAttempts: r.auto_attempts ?? 0,
+    autoSendOff: r.auto_send_off === 1,
+    autoAdoptedAt: r.auto_adopted_at ?? null
   }
 }
 
@@ -104,10 +130,10 @@ export class FollowupRepo {
     const now = this.clock.now()
     const res = this.db
       .prepare(
-        `INSERT OR IGNORE INTO copiloto_followups(id, target_json, text, author, created_at, received_at, jid, local_status, reason, updated_at, auto_send)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO copiloto_followups(id, target_json, text, author, created_at, received_at, jid, local_status, reason, updated_at, auto_send, auto_send_off)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(f.id, JSON.stringify(f.target), f.text, f.author, f.createdAt, now, jid, status, extra.reason ?? null, now, f.autoSend ? 1 : 0)
+      .run(f.id, JSON.stringify(f.target), f.text, f.author, f.createdAt, now, jid, status, extra.reason ?? null, now, f.autoSend ? 1 : 0, f.autoSendOff ? 1 : 0)
     return Number(res.changes) > 0
   }
 
@@ -211,19 +237,34 @@ export class FollowupRepo {
   // --- v0.8.0: envio automático (contrato v1.2) ---
 
   /**
-   * Os que esperam e estão marcados para envio automático (ainda valendo), recebidos a partir de `since` (quando a opção
-   * foi ligada), mais antigos primeiro.
+   * Os que esperam e estão marcados para envio automático (ainda valendo), recebidos (ou adotados, v0.15.2) a partir de
+   * `since` (quando a opção foi ligada), mais antigos primeiro.
    */
   listAutoWaiting(since: number): Array<FollowupRow & { jid: string }> {
     return (
       this.db
         .prepare(
           `SELECT * FROM copiloto_followups
-            WHERE local_status = 'waiting' AND jid IS NOT NULL AND auto_send = 1 AND auto_off = 0 AND received_at >= ?
+            WHERE local_status = 'waiting' AND jid IS NOT NULL AND auto_send = 1 AND auto_off = 0
+              AND MAX(received_at, COALESCE(auto_adopted_at, received_at)) >= ?
             ORDER BY created_at, id`
         )
-        .all(Number.isFinite(since) ? since : Number.MAX_SAFE_INTEGER) as Row[]
+        .all(sinceArg(since)) as Row[]
     ).map((r) => toRow(r) as FollowupRow & { jid: string })
+  }
+
+  /** v0.15.2: quantos avulsos não tocados esperam o mentor fora do envio automático (o "N" do diálogo). */
+  countAdoptable(since: number): number {
+    return (this.db.prepare(`SELECT COUNT(*) AS n FROM copiloto_followups WHERE ${ADOPTABLE}`).get(sinceArg(since)) as Row).n
+  }
+
+  /** v0.15.2: adota (marca automático e a hora) os não tocados; quantos. */
+  adoptWaiting(at: number, since: number): number {
+    return Number(
+      this.db
+        .prepare(`UPDATE copiloto_followups SET auto_send = 1, auto_adopted_at = ?, auto_at = NULL, updated_at = ? WHERE ${ADOPTABLE}`)
+        .run(at, at, sinceArg(since)).changes
+    )
   }
 
   /** Grava o horário escolhido para o envio automático (null = escolher de novo na próxima volta). */
