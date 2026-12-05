@@ -845,3 +845,55 @@ administrador.
   chegada (a espera de 24 h depois de vincular de novo continua valendo: durante ela, N = 0).
 - Visível: na conversa, "fora do horário de envio: sai sozinho amanhã às HH:MM"; nas Configurações, "N mensagens do
   Copiloto esperando para sair sozinhas: a próxima sai às HH:MM (horário de envio do app)".
+
+---
+
+# Proposta v3.0 — tempo real, anexos e grupos coletivos (2026-12-05, para o Copiloto aprovar)
+
+## 1. Tempo real (sem mudar o formato)
+- SagaZap → Copiloto: o SagaZap passa a enviar cada mensagem nova em até ~3 s depois que ela chega no WhatsApp
+  (hoje o lote pode esperar a varredura). Mesmo `POST` de eventos de hoje.
+- Copiloto → SagaZap: a fila (`followups_pending`) passa a ser consultada a cada 30 s (hoje 5 min), para as respostas
+  da caixa de entrada saírem rápido.
+- Na tela do Copiloto, quem atualiza é o próprio Copiloto: ligar o Supabase Realtime em `whatsapp_messages`
+  (e nas tabelas da caixa de entrada), em vez de recarregar de tempos em tempos.
+
+## 2. Anexos (receber)
+Novo pedido, antes de enviar o evento da mensagem:
+```json
+{ "version": 1, "action": "media_upload_url",
+  "media": { "message_id": "sz1:m:…", "mime": "image/jpeg", "size": 183422, "sha256": "<hex>" } }
+```
+Resposta `200 { "status": "ok", "path": "sagazap/<ano>/<mes>/<sha256>.jpg", "upload_url": "<signed upload URL do Storage>" }`
+ou `200 { "status": "exists", "path": "…" }` (mesmo sha256 já enviado). O SagaZap envia o arquivo direto ao Storage
+(bucket privado) e o evento `message` ganha:
+```json
+"media": { "path": "sagazap/2026/12/<sha256>.jpg", "mime": "image/jpeg", "size": 183422,
+           "kind": "image" | "audio" | "video" | "document" | "sticker",
+           "file_name": "proposta.pdf" | null, "duration_sec": 42 | null, "caption": "texto" | null }
+```
+- Limites propostos: até 16 MB por arquivo; vídeo até 16 MB (acima disso só "tem vídeo"); figurinhas opcionais.
+- Período: mensagens novas + últimos 30 dias das conversas de mentorado (mesma janela de hoje).
+- O Copiloto mostra com URL assinada de curta duração. Sem `media` (arquivo grande, expirado no WhatsApp) segue
+  como hoje (`has_media: true`).
+
+## 3. Anexos (enviar pelo Copiloto)
+O item `avulso` da fila ganha `media` opcional:
+```json
+"media": { "url": "<signed URL de download, válida ≥ 1 h>", "mime": "application/pdf",
+           "kind": "image" | "audio" | "document" | "video", "file_name": "contrato.pdf",
+           "caption": "Segue o contrato", "ptt": false }
+```
+O SagaZap baixa, confere tamanho/tipo (≤ 16 MB) e envia (áudio com `ptt: true` vai como áudio de voz). `text` vira a
+legenda se `caption` faltar. Mesmas travas do avulso. Falha ao baixar → `failed` com `reason: "anexo_indisponivel"`.
+
+## 4. Mensagens dos grupos coletivos
+Os 4 grupos escolhidos em "Grupos da mentoria" (`comunidade_saga`, `comunidade_legacy`, `grupo_avisos`,
+`grupo_sos_trafego`) passam a mandar mensagens (novas + últimos 30 dias) como eventos `message` com:
+```json
+"chat": { "key": "<chat_key>", "kind": "group", "name": "Nome do grupo", "phones": [],
+          "collective": "comunidade_saga" }
+```
+- Não exigem mentorado: o Copiloto grava com `mentorado_id` nulo e liga cada mensagem ao mentorado **pelo remetente**
+  (`sender.phone` de mentorado ou da equipe, mesmas regras da v1.5; outras pessoas só com `sender.name`).
+- Nada de `reply_state`, alertas ou resumos desses grupos (são grupos grandes); só mensagens (e anexos, item 2).
