@@ -238,7 +238,8 @@ export function runCopilotoSearch(repo: Repo, s: PendingSearch, ctx: SearchConte
         from_mentor: m.fromMe,
         sender,
         sender_name: senderName,
-        message_type: messageType(m),
+        // a busca (contrato v1.3) não tem `video`: vai como `other`
+        message_type: ((t) => (t === 'video' ? 'other' : t))(messageType(m)),
         is_transcription: m.kind === 'audio' && m.transcriptStatus === 'done' && !!m.transcript,
         excerpt: excerptOf(m, parsed)
       }

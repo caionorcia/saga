@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { COPILOTO_KEYS, COPILOTO_LIMITS, CopilotoSync } from '../../../src/core/copiloto/sync'
+import { COPILOTO_KEYS, COPILOTO_LIMITS, CopilotoSync, mediaUploadPath } from '../../../src/core/copiloto/sync'
 import { chatKey, messageEventId } from '../../../src/core/copiloto/identity'
 import { attachmentInfo } from '../../../src/core/media'
 import { FOLLOWUP_LIMITS } from '../../../src/shared/copiloto'
@@ -100,7 +100,7 @@ beforeEach(() => {
   calls = []
   downloads = []
   putStatus = 200
-  uploadReply = (body) => ({ status: 200, body: { status: 'ok', path: `sagazap/2026/12/${body.media.sha256}.jpg`, upload_url: STORAGE } })
+  uploadReply = (body) => ({ status: 200, body: { status: 'ok', path: body.path, upload_url: STORAGE } })
   mediaDir = mkdtempSync(join(tmpdir(), 'saga-v3-'))
   nowFn = () => ctx.clock.now()
   fetchMock.mockClear()
@@ -194,6 +194,7 @@ describe('v0.16.0 anexos (receber)', () => {
     await drain()
     // o evento não espera o anexo
     expect(lastEvent(ANA, m.id)).toMatchObject({ has_media: true, message_type: 'other', text: 'Olha' })
+    // depois do anexo guardado, a foto com legenda vai como imagem
     expect(lastEvent(ANA, m.id).media).toBeUndefined()
     expect(downloads).toEqual([{ id: m.id, ts: m.ts }])
     expect(ctx.repo.copiloto.mediaGet(m.id)).toMatchObject({ status: 'queued', kind: 'image', mime: 'image/jpeg' })
@@ -202,19 +203,23 @@ describe('v0.16.0 anexos (receber)', () => {
     await drain()
     const sha = createHash('sha256').update(bytes).digest('hex')
     expect(uploads()).toHaveLength(1)
-    expect(uploads()[0].body).toEqual({ version: 1, action: 'media_upload_url', media: { message_id: messageEventId(ANA, m.id), mime: 'image/jpeg', size: bytes.length, sha256: sha } })
+    const row0 = ctx.repo.copiloto.mediaGet(m.id)!
+    const d0 = new Date(row0.createdAt)
+    const path = `sagazap/${d0.getUTCFullYear()}/${String(d0.getUTCMonth() + 1).padStart(2, '0')}/${sha}.jpg`
+    expect(uploads()[0].body).toEqual({ version: 1, action: 'media_upload_url', path, mime: 'image/jpeg', size: bytes.length })
     expect(puts()).toHaveLength(1)
     expect(puts()[0].url).toBe(STORAGE)
     expect(puts()[0].headers['Content-Type']).toBe('image/jpeg')
     expect(Buffer.from(puts()[0].raw as Uint8Array).equals(bytes)).toBe(true)
-    expect(lastEvent(ANA, m.id).media).toEqual({ path: `sagazap/2026/12/${sha}.jpg`, mime: 'image/jpeg', size: bytes.length, kind: 'image', file_name: null, duration_sec: null, caption: 'Olha' })
+    expect(lastEvent(ANA, m.id).media).toEqual({ path, mime: 'image/jpeg', size: bytes.length, kind: 'image', file_name: null, duration_sec: null, caption: 'Olha' })
     expect(lastEvent(ANA, m.id).id).toBe(messageEventId(ANA, m.id))
+    expect(lastEvent(ANA, m.id).message_type).toBe('image')
     expect(existsSync(file)).toBe(false)
     expect(sync.status().media).toEqual({ uploadedToday: 1, queued: 0 })
   })
 
   it('"exists": não sobe de novo, só o evento com media', async () => {
-    uploadReply = (body) => ({ status: 200, body: { status: 'exists', path: `sagazap/2026/12/${body.media.sha256}.jpg` } })
+    uploadReply = (body) => ({ status: 200, body: { status: 'exists', path: body.path } })
     const m = ctx.add(ANA, { kind: 'other', text: '[imagem]', mediaKeyJson: imageKey() })
     enable()
     await drain()
@@ -242,7 +247,7 @@ describe('v0.16.0 anexos (receber)', () => {
     expect(puts()).toHaveLength(0)
     expect(lastEvent(ANA, m.id)).toMatchObject({ has_media: true })
     expect(lastEvent(ANA, m.id).media).toBeUndefined()
-    const row = ctx.repo.copiloto.mediaGet(uploads()[0].body.media.message_id === messageEventId(ANA, m.id) ? m.id : m2.id)!
+    const row = [ctx.repo.copiloto.mediaGet(m.id)!, ctx.repo.copiloto.mediaGet(m2.id)!].find((r) => r.attempts === 1)!
     expect(row).toMatchObject({ status: 'downloaded', attempts: 1 })
     expect(row.nextAt).toBeGreaterThanOrEqual(ctx.clock.now() + 20 * 60_000)
     // depois da espera, tenta de novo (e desiste depois de algumas tentativas)
@@ -252,6 +257,20 @@ describe('v0.16.0 anexos (receber)', () => {
     }
     expect(['failed', 'downloaded']).toContain(ctx.repo.copiloto.mediaGet(m.id)!.status)
     expect(uploads().length).toBeLessThanOrEqual(2 * COPILOTO_LIMITS.mediaMaxAttempts)
+  })
+
+  it('"invalid": só aquele anexo para; os outros seguem sem pausa', async () => {
+    uploadReply = (body) => (body.size === 1 && body.path.endsWith('.jpg') && uploads().length === 1 ? { status: 200, body: { status: 'invalid' } } : { status: 200, body: { status: 'ok', path: body.path, upload_url: STORAGE } })
+    const m = ctx.add(ANA, { kind: 'other', text: '[imagem]', mediaKeyJson: imageKey() })
+    const m2 = ctx.add(ANA, { kind: 'other', text: '[imagem]', mediaKeyJson: imageKey() })
+    enable()
+    await drain()
+    simulateDownload(m.id, Buffer.from('a'), 'a.jpg')
+    simulateDownload(m2.id, Buffer.from('bb'), 'b.jpg')
+    await drain(10)
+    const st = [ctx.repo.copiloto.mediaGet(m.id)!.status, ctx.repo.copiloto.mediaGet(m2.id)!.status].sort()
+    expect(st).toEqual(['failed', 'uploaded'])
+    expect(puts()).toHaveLength(1)
   })
 
   it('PUT que falha (5xx) tenta de novo; registro só com contagens', async () => {
@@ -420,5 +439,13 @@ describe('v0.16.0 grupos coletivos', () => {
     ctx.add(G_BIA, { senderJid: BIA, text: 'fora' })
     await drain()
     expect(events().some((e: any) => e.chat.key === chatKey(G_BIA))).toBe(false)
+  })
+})
+
+describe('mediaUploadPath (contrato v1.6)', () => {
+  it('sagazap/AAAA/MM/<sha256>.<ext>', () => {
+    const sha = 'A'.repeat(64)
+    expect(mediaUploadPath(sha, 'image/jpeg', Date.UTC(2026, 0, 31, 23))).toBe(`sagazap/2026/01/${'a'.repeat(64)}.jpg`)
+    expect(mediaUploadPath(sha, 'application/x-desconhecido', Date.UTC(2026, 11, 5))).toMatch(/^sagazap\/2026\/12\/a{64}\.bin$/)
   })
 })

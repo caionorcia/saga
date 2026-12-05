@@ -52,7 +52,7 @@ export interface MessageEvent {
   chat: Chat
   direction: 'inbound' | 'outbound'
   sender: { phone: string | null; name: string | null; is_mentor: boolean }
-  message_type: 'text' | 'audio' | 'image' | 'document' | 'other'
+  message_type: 'text' | 'audio' | 'image' | 'video' | 'document' | 'other'
   sent_at: string
   text: string | null
   is_transcription: boolean
@@ -121,6 +121,7 @@ export function messageType(m: MessageRow): MessageEvent['message_type'] {
   if (m.kind === 'audio') return 'audio'
   const t = m.text ?? ''
   if (t === '[imagem]') return 'image'
+  if (t === '[vídeo]') return 'video'
   if (t.startsWith('[documento:')) return 'document'
   return 'other'
 }
@@ -297,7 +298,11 @@ export class EventBuilder {
       sent_via_sagazap: m.fromMe && repo.copiloto.sentViaApp(m.jid, m.id)
     }
     const media = event.has_media ? this.media(m.id) : null
-    if (media) event.media = media
+    if (media) {
+      event.media = media
+      // com o anexo guardado, o tipo vem dele (uma foto com legenda também é imagem)
+      if (media.kind === 'image' || media.kind === 'video' || media.kind === 'document' || media.kind === 'audio') event.message_type = media.kind
+    }
     return { id, jid: m.jid, event }
   }
 

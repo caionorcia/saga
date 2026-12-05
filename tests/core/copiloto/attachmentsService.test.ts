@@ -60,8 +60,8 @@ const fetchMock = vi.fn(async (u: string | URL | Request, init?: RequestInit) =>
     return new Response(JSON.stringify({ results: body.updates.map((x: { id: string }) => ({ id: x.id, status: 'updated' })) }), { status: 200 })
   }
   if (body.action === 'media_upload_url') {
-    uploadsAsked.push(body.media)
-    return new Response(JSON.stringify({ status: 'ok', path: `sagazap/2026/12/${body.media.sha256}.bin`, upload_url: PUT_URL }), { status: 200 })
+    uploadsAsked.push({ path: body.path, mime: body.mime, size: body.size })
+    return new Response(JSON.stringify({ status: 'ok', path: body.path, upload_url: PUT_URL }), { status: 200 })
   }
   if (Array.isArray(body.events)) {
     eventsSent.push(...body.events)
@@ -348,7 +348,7 @@ describe('anexos no serviço (v0.16.0, Adendo v3.0)', () => {
       expect(download).toHaveBeenCalledTimes(1)
       const row = repo.copiloto.mediaGet('img1')!
       expect(row).toMatchObject({ status: 'uploaded', kind: 'image', mime: 'image/jpeg' })
-      expect(uploadsAsked).toEqual([{ message_id: messageEventId(JID, 'img1'), mime: 'image/jpeg', size: 27, sha256: row.sha256 }])
+      expect(uploadsAsked).toEqual([{ path: expect.stringMatching(new RegExp(`^sagazap/\\d{4}/\\d{2}/${row.sha256}\\.jpg$`)), mime: 'image/jpeg', size: 27 }])
       expect(putBodies[0].toString()).toBe('arquivo-baixado-do-whatsapp')
       const ev = eventsSent.filter((e) => e.id === messageEventId(JID, 'img1')).at(-1)
       expect(ev.media).toMatchObject({ kind: 'image', mime: 'image/jpeg', size: 27, caption: 'Olha' })

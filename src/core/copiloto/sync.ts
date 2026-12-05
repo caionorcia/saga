@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import type { Clock } from '../clock'
 import { senderOf, type MessageRow, type Repo } from '../db/repo'
 import type { MediaRow, OutboxRow } from '../db/copilotoRepo'
-import { ATTACHMENT_LIMITS, SEND_MIME_ALLOW, attachmentFileName, attachmentInfo, baseMime } from '../media'
+import { ATTACHMENT_LIMITS, SEND_MIME_ALLOW, attachmentFileName, attachmentInfo, baseMime, extForMime } from '../media'
 import type { Cipher } from '../settings'
 import {
   COPILOTO_TEXT,
@@ -212,6 +212,13 @@ type PostResult = { kind: 'network' } | { kind: 'http'; status: number; body: un
 /** v0.16.0: o caminho no Storage do Copiloto (`sagazap/<ano>/<mes>/<sha256>.<ext>`): só caracteres seguros, sem "..". */
 export function isMediaPath(v: string): boolean {
   return v.length > 0 && v.length <= 512 && /^[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(v) && !v.includes('..')
+}
+
+/** Contrato v1.6: `sagazap/AAAA/MM/<sha256 hex minúsculo>.<ext 1–8 letras/números>` (mês do registro do anexo, UTC). */
+export function mediaUploadPath(sha256: string, mime: string, at: number): string {
+  const d = new Date(at)
+  const ext = extForMime(mime)
+  return `sagazap/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${sha256.toLowerCase()}.${/^[A-Za-z0-9]{1,8}$/.test(ext) ? ext : 'bin'}`
 }
 
 /** v0.16.0: endereço https sem usuário/senha. */
@@ -1509,7 +1516,8 @@ export class CopilotoSync {
     }
     const sha256 = createHash('sha256').update(buf).digest('hex')
     const mime = row.mime ?? 'application/octet-stream'
-    const body = JSON.stringify({ version: 1, action: 'media_upload_url', media: { message_id: messageEventId(row.jid, row.msgId), mime, size: buf.length, sha256 } })
+    // contrato v1.6 do Copiloto: o SagaZap propõe o caminho `sagazap/AAAA/MM/<sha256>.<ext>` (mesmo arquivo = mesmo caminho)
+    const body = JSON.stringify({ version: 1, action: 'media_upload_url', path: mediaUploadPath(sha256, mime, row.createdAt), mime, size: buf.length })
     const r = await this.post(url, code, body)
     this.nextRequestAt = this.deps.clock.now() + COPILOTO_LIMITS.gapMs
     if (r.kind === 'network') return this.mediaRetry(row, 'network', false)
@@ -1524,7 +1532,15 @@ export class CopilotoSync {
     }
     if (r.status === 400 || r.status === 404) return this.mediaRetry(row, String(r.status), true)
     if (r.status !== 200) return this.mediaRetry(row, String(r.status), false)
-    const b = r.body as { status?: unknown; path?: unknown; upload_url?: unknown } | null
+    const b = r.body as { status?: unknown; path?: unknown; upload_url?: unknown; method?: unknown } | null
+    if (b?.status === 'invalid') {
+      // pedido fora do formato para este anexo: não insiste (os outros anexos seguem)
+      this.repo.copiloto.mediaUpdate(row.msgId, { status: 'failed', lastStatus: 'invalid' }, ['downloaded'])
+      await this.dropLocal(row)
+      this.diag('copiloto_media', `anexo recusado pelo Copiloto (formato) (${row.kind})`)
+      return
+    }
+    if (b?.status === 'ok' && b.method !== undefined && b.method !== 'PUT') return this.mediaRetry(row, 'invalid', true)
     const path = typeof b?.path === 'string' && isMediaPath(b.path) ? b.path : null
     if (b?.status === 'exists' && path) return this.mediaUploaded(row, path, sha256, buf.length)
     const put = b?.status === 'ok' && path && typeof b.upload_url === 'string' && isHttpsUrl(b.upload_url) ? b.upload_url : null

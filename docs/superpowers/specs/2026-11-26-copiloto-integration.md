@@ -944,3 +944,11 @@ Os 4 grupos escolhidos em "Grupos da mentoria" (`comunidade_saga`, `comunidade_l
 - Configurações › Copiloto da Saga: "Anexos: X enviados hoje, Y na fila" e "Grupos coletivos: N mensagens enviadas"
   (só contagens).
 - Banco: schema v34 (`copiloto_media`; colunas `media_*` em `copiloto_followups`; `media_json` em `sends`).
+
+## Adendo v3.0.1: formato publicado pelo Copiloto (contrato v1.6 do lado deles), SagaZap 0.16.1
+
+- `media_upload_url`: o pedido é `{ "version": 1, "action": "media_upload_url", "path": "sagazap/AAAA/MM/<sha256>.<ext>", "mime", "size" }`. O SagaZap monta o caminho com o mês (UTC) em que registrou o anexo, o sha256 em hex minúsculo e a extensão pelo tipo (`bin` se for desconhecido). Isso substitui o `media: {message_id, mime, size, sha256}` da proposta.
+- As respostas são `ok` (`upload_url`, `token`, `method: "PUT"`, `expires_in`), `exists` ou `invalid`. Com `invalid`, só aquele anexo fica como `failed`, sem pausar os outros. Um `method` diferente de PUT é tratado como resposta fora do contrato.
+- `message_type` aceita `video`. Quando o anexo está guardado, o tipo vem do `media.kind`, então uma foto com legenda vai como `image`.
+- O retorno `skipped_unmatched` dos grupos coletivos conta como entregue, sem nova tentativa.
+- O `media` do avulso fica para uma próxima entrega do Copiloto. O SagaZap já aceita esse campo, e sem ele nada muda.
