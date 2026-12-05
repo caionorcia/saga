@@ -52,7 +52,7 @@ import { recentSince } from './recent'
 import { GROUPS_FETCHED_SETTING, WhatsAppClient, type ConnState, type WhatsAppClientDeps } from './wa/client'
 import type { WaVersionFetcher } from './wa/version'
 import { formatPhone } from './db/repo'
-import { SendConflictError, sendJobKey, type SendRow } from './db/sendRepo'
+import { SendConflictError, sendJobKey, type SendMedia, type SendRow } from './db/sendRepo'
 import { SendGate, type SendBinding } from './send/gate'
 import { CopilotoSync } from './copiloto/sync'
 import {
@@ -418,7 +418,10 @@ export class SagaService extends EventEmitter {
       schedule: () => this.settings.sendOptions().schedule,
       rng,
       requestGroupMeta: (jid) => this.wa?.requestGroupMembers?.(jid),
-      onTeamChanged: () => this.markContacts()
+      onTeamChanged: () => this.markContacts(),
+      // v0.16.0 (Adendo v3.0): os anexos baixam pela fila do WhatsApp (ritmo e tetos próprios); os do avulso vêm por HTTPS
+      mediaDir: opts.paths.mediaDir,
+      requestMediaDownload: (msgId, ts) => this.queue.enqueue('download_media', `media:${msgId}`, { id: msgId, ts }, 0)
     })
 
     this.autoFollowups = new FollowupAutoSender({
@@ -524,7 +527,8 @@ export class SagaService extends EventEmitter {
       llm: lim('llm'),
       classify: lim('classify'),
       wa_send: lim('wa_send'),
-      wa_history: lim('wa_history')
+      wa_history: lim('wa_history'),
+      wa_attach: lim('wa_attach')
     }
     const byType: Record<JobType, RateLimiter> = {
       download_audio: this.limiters.wa_media,
@@ -532,7 +536,9 @@ export class SagaService extends EventEmitter {
       fetch_profile: this.limiters.wa_profile,
       classify: this.limiters.classify,
       send_message: this.limiters.wa_send,
-      fetch_history: this.limiters.wa_history
+      fetch_history: this.limiters.wa_history,
+      // v0.16.0 (Adendo v3.0): os anexos que vão ao Copiloto, com limitador próprio (120/h, 1500/dia, gravado)
+      download_media: this.limiters.wa_attach
     }
     this.queue = new JobQueue(repo, clock, byType, { diag: (k, d) => this.diag(k, d) })
 
@@ -579,6 +585,19 @@ export class SagaService extends EventEmitter {
         this.markState()
         return
       }
+      if (job.type === 'download_media') {
+        // v0.16.0: o anexo não baixou depois das tentativas: fica "sem arquivo" (o evento vai sem `media`, como antes);
+        // nunca vira "áudios com falha"
+        const mid = (job.payload as { id?: unknown } | null)?.id
+        try {
+          if (typeof mid === 'string') repo.copiloto.mediaUpdate(mid, { status: 'failed', lastStatus: 'download' }, ['queued'])
+          repo.markJobDone(job.id)
+        } catch {
+          // banco fechado
+        }
+        this.markState()
+        return
+      }
       if (job.type === 'fetch_history') {
         // v0.8.3: a busca do histórico nunca vira "áudios com falha"; o estado da busca está gravado (clicar de novo retoma)
         try {
@@ -615,6 +634,11 @@ export class SagaService extends EventEmitter {
       this.markState()
     })
     this.queue.onJobDone((job) => {
+      // v0.16.0: um anexo baixou: a subida ao Copiloto sai logo
+      if (job.type === 'download_media') {
+        this.copiloto.changed()
+        return
+      }
       if (job.type === 'classify') {
         const p = job.payload as { jid?: unknown; ts?: unknown } | null
         if (typeof p?.jid !== 'string') return
@@ -953,6 +977,7 @@ export class SagaService extends EventEmitter {
   }
 
   private markSends(jid: string): void {
+    this.copiloto?.changed()
     this.pendingSendJids.add(jid)
     this.scheduleEmit()
   }
@@ -966,6 +991,8 @@ export class SagaService extends EventEmitter {
   }
 
   private markMessages(jid: string): void {
+    // v0.16.0 (Adendo v3.0): o que mudou vai ao Copiloto em até ~3 s (mesma fila de uma requisição por vez)
+    this.copiloto?.changed()
     this.pendingJids.add(jid)
     this.pendingContacts = true
     this.pendingState = true
@@ -1605,10 +1632,11 @@ export class SagaService extends EventEmitter {
   }
 
   /** As regras que valem antes de qualquer envio: envio direto ligado, texto válido, conversa conhecida, contato recente. */
-  private sendRefusal(jid: string, text: string, exempt30 = false): Exclude<SendRefusal, 'outside_hours'> | null {
+  private sendRefusal(jid: string, text: string, exempt30 = false, allowEmpty = false): Exclude<SendRefusal, 'outside_hours'> | null {
     if (!this.settings.sendOptions().enabled) return 'disabled'
     const t = text.trim()
-    if (!t) return 'empty'
+    // v0.16.0: com anexo (avulso do Copiloto), o texto (a legenda) pode ser vazio
+    if (!t && !allowEmpty) return 'empty'
     if ([...t].length > SEND_LIMITS.textChars) return 'too_long'
     if (!this.repo.listContacts({ includeHidden: true }).some((c) => c.jid === jid)) return 'unknown_chat'
     // v0.10.0: o follow-up de conversa no grupo do mentorado (o mentor participa e já escreveu lá) não inicia conversa
@@ -1645,7 +1673,9 @@ export class SagaService extends EventEmitter {
     const text = input.text.trim()
     const forced = input.forced === true
     const kind: SendKind = input.kind === 'avulsa' ? 'avulsa' : 'reply'
-    const refusal = this.sendRefusal(jid, text, exempt30 && kind === 'avulsa')
+    // v0.16.0 (Adendo v3.0): o anexo do follow-up do Copiloto (pelo id do rascunho) vai junto e aparece na confirmação
+    const media = kind === 'avulsa' ? this.followupMedia(input.draftId, jid) : null
+    const refusal = this.sendRefusal(jid, text, exempt30 && kind === 'avulsa', !!media)
     if (refusal) return { ok: false, code: refusal, message: SEND_REFUSAL_TEXT[refusal] }
     const contact = this.repo.listContacts({ includeHidden: true }).find((c) => c.jid === jid)!
     const options = this.settings.sendOptions()
@@ -1657,7 +1687,15 @@ export class SagaService extends EventEmitter {
       quote = { senderName: q.senderLabel ?? 'Participante', text: body.length > 140 ? `${body.slice(0, 139)}…` : body }
     }
     const phone = contact.isGroup || jid.endsWith('@lid') ? null : formatPhone(jid)
-    const draft = { jid, text, kind, recipient: { name: contact.displayName, phone, isGroup: contact.isGroup }, quote, options }
+    const draft = {
+      jid,
+      text,
+      kind,
+      recipient: { name: contact.displayName, phone, isGroup: contact.isGroup },
+      quote,
+      options,
+      ...(media ? { media: { kind: media.kind, fileName: media.fileName, ptt: media.ptt } } : {})
+    }
     // fora do horário de envio: sem "Forçar envio" não há token (nada pode sair); a confirmação mostra o aviso
     const outsideHours = ownWindow ? this.outsideCampaignWindow(ownWindow) : this.outsideHours(options.schedule)
     if (outsideHours && !forced) {
@@ -1666,6 +1704,17 @@ export class SagaService extends EventEmitter {
     }
     const { token, expiresAt } = this.sendGate.issue(jid, text, { address: bind.address, quotedId: q?.id ?? null, forced, kind })
     return { ok: true, preview: { token, expiresAt, ...draft, forced, outsideHours } }
+  }
+
+  /**
+   * v0.16.0 (Adendo v3.0): o anexo já baixado do follow-up do Copiloto deste rascunho (na conversa dele), ou null. Um
+   * follow-up com anexo ainda baixando (ou que falhou) não tem anexo para enviar: a abertura e o automático esperam.
+   */
+  private followupMedia(draftId: string | undefined, jid: string): SendMedia | null {
+    if (typeof draftId !== 'string' || !DRAFT_ID_RE.test(draftId)) return null
+    const f = this.repo.followups.get(draftId)
+    if (!f || f.jid !== jid || !f.media || f.mediaState !== 'ready' || !f.mediaPath) return null
+    return { path: f.mediaPath, mime: f.media.mime, kind: f.media.kind, fileName: f.media.fileName, ptt: f.media.ptt }
   }
 
   /**
@@ -1745,7 +1794,10 @@ export class SagaService extends EventEmitter {
       const refused = this.followupSendRefusal(followup, jid, text)
       if (refused) return refused
     }
-    const gate = this.consumeConfirmation(input.token, jid, text, 'avulsa', exempt30, ownWindow)
+    // v0.16.0: o anexo do follow-up (baixado) vai junto; com anexo, o texto (legenda) pode ser vazio
+    const media = followup ? this.followupMedia(input.draftId, jid) : null
+    if (followup?.media && !media) return { ok: false, code: 'in_flight', message: FOLLOWUP_TEXT.mediaPending }
+    const gate = this.consumeConfirmation(input.token, jid, text, 'avulsa', exempt30, ownWindow, !!media)
     if (!gate.ok) {
       // a regra dos 30 dias barrou: o follow-up volta ao Copiloto como "não dá para enviar"
       if (followup && gate.code === 'no_recent_contact') this.copiloto.finishFollowup(followup.id, 'failed', FOLLOWUP_REASON.outside30)
@@ -1758,7 +1810,7 @@ export class SagaService extends EventEmitter {
       return { ok: false, code: 'in_flight', message: SEND_REFUSAL_TEXT.in_flight }
     }
     if (auto && (!followup || gate.bind.forced)) return { ok: false, code: 'not_confirmed', message: NOT_CONFIRMED_TEXT }
-    const r = this.enqueueConfirmed({ idemKey, kind: 'avulsa', replyId: null, jid, text, bind: gate.bind, outside: gate.outside, auto })
+    const r = this.enqueueConfirmed({ idemKey, kind: 'avulsa', replyId: null, jid, text, bind: gate.bind, outside: gate.outside, auto, media })
     if (r.ok && followup) {
       // a ligação fica gravada (o id do rascunho também está na chave do envio): reiniciar no meio ainda relata certo
       if (this.repo.followups.transition(followup.id, ['waiting', 'sending'], 'sending', { sendId: r.send.id, sendError: null })) this.markFollowups()
@@ -1835,7 +1887,7 @@ export class SagaService extends EventEmitter {
    * barrando → o follow-up vai ao Copiloto como `fora_30_dias`.
    */
   private autoDispatch(f: FollowupRow & { jid: string }): { ok: true; sendId: number } | { ok: false; code: string } {
-    const prep = this.prepareSendNow({ jid: f.jid, text: f.text, kind: 'avulsa' })
+    const prep = this.prepareSendNow({ jid: f.jid, text: f.text, kind: 'avulsa', draftId: f.id })
     if (!prep.ok) {
       if (prep.code === 'no_recent_contact') this.copiloto.finishFollowup(f.id, 'failed', FOLLOWUP_REASON.outside30)
       return { ok: false, code: prep.code }
@@ -2055,6 +2107,8 @@ export class SagaService extends EventEmitter {
     if (!f || !f.jid) return { ok: false, code: 'not_found', message: FOLLOWUP_TEXT.notFound }
     if (f.status !== 'waiting') return { ok: false, code: 'done', message: FOLLOWUP_TEXT.done }
     if (!this.settings.sendOptions().enabled) return { ok: false, code: 'disabled', message: SEND_REFUSAL_TEXT.disabled }
+    // v0.16.0: o anexo ainda baixando: espera
+    if (f.media && f.mediaState !== 'ready') return { ok: false, code: 'media_pending', message: FOLLOWUP_TEXT.mediaPending }
     if (!hasRecentContactMessage(this.repo.listMessages(f.jid, 300), this.clock.now())) {
       this.copiloto.finishFollowup(f.id, 'failed', FOLLOWUP_REASON.outside30)
       return { ok: false, code: 'fora_30_dias', message: FOLLOWUP_TEXT.outside30 }
@@ -2085,14 +2139,15 @@ export class SagaService extends EventEmitter {
     text: string,
     kind: SendKind,
     exempt30 = false,
-    ownWindow: CampaignWindow | false = false
+    ownWindow: CampaignWindow | false = false,
+    allowEmpty = false
   ): { ok: true; bind: SendBinding; outside: SendHoursInfo | null } | { ok: false; code: SendRefusal | 'not_confirmed'; message: string } {
     const bind = this.sendGate.consume(token, jid, text, kind)
     if (!bind) {
       this.diag('send_refused', `chat=${chatHash(jid)} sem confirmação válida`)
       return { ok: false, code: 'not_confirmed', message: NOT_CONFIRMED_TEXT }
     }
-    const refusal = this.sendRefusal(jid, text, exempt30)
+    const refusal = this.sendRefusal(jid, text, exempt30, allowEmpty)
     if (refusal) {
       this.diag('send_refused', `chat=${chatHash(jid)} ${refusal}`)
       return { ok: false, code: refusal, message: SEND_REFUSAL_TEXT[refusal] }
@@ -2116,6 +2171,7 @@ export class SagaService extends EventEmitter {
     bind: SendBinding
     outside: SendHoursInfo | null
     auto?: boolean
+    media?: SendMedia | null
   }): SendReplyResult {
     const { jid, text, bind, outside } = a
     let enq: ReturnType<Repo['sends']['enqueue']>
@@ -2129,7 +2185,8 @@ export class SagaService extends EventEmitter {
         address: bind.address,
         quotedId: bind.quotedId,
         forced: bind.forced,
-        auto: a.auto === true
+        auto: a.auto === true,
+        media: a.media ?? null
       })
     } catch (e) {
       if (!(e instanceof SendConflictError)) throw e
@@ -2140,7 +2197,7 @@ export class SagaService extends EventEmitter {
     if (created) {
       // a geração da conexão vai junto: se a conexão cair antes da vez, este envio nunca sai
       this.queue.enqueue('send_message', sendJobKey(send), { sendId: send.id, attempt: send.attempt, gen: this.wa.connGen?.() ?? 0 }, SEND_PRIORITY)
-      this.sendDiag('send_queued', send, [send.kind === 'avulsa' ? 'avulsa' : '', send.auto ? 'automático' : '', send.attempt > 1 ? `tentativa ${send.attempt}` : ''].filter(Boolean).join(' '))
+      this.sendDiag('send_queued', send, [send.kind === 'avulsa' ? 'avulsa' : '', send.auto ? 'automático' : '', send.media ? `anexo ${send.media.kind}` : '', send.attempt > 1 ? `tentativa ${send.attempt}` : ''].filter(Boolean).join(' '))
       if (send.forced && outside) this.sendDiag('send_forced', send, 'fora do horário de envio')
     }
     this.markSends(jid)
@@ -2199,7 +2256,8 @@ export class SagaService extends EventEmitter {
       etaAt: r.status === 'queued' ? (eta.get(r.id) ?? now) : null,
       waitingFor: r.status === 'queued' ? waitingFor : null,
       sentAt: r.sentAt,
-      error: r.error
+      error: r.error,
+      media: r.media ? { kind: r.media.kind, fileName: r.media.fileName, ptt: r.media.ptt } : null
     }))
   }
 

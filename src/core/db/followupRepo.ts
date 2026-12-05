@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { systemClock, type Clock } from '../clock'
-import type { FollowupStatus, FollowupView } from '../../shared/copiloto'
-import type { PendingFollowup } from '../copiloto/followups'
+import type { AttachmentView, FollowupStatus, FollowupView } from '../../shared/copiloto'
+import type { PendingFollowup, PendingMedia } from '../copiloto/followups'
 
 type Row = Record<string, any>
 
@@ -37,6 +37,28 @@ export interface FollowupRow {
   autoSendOff: boolean
   /** v0.15.2: adotado no envio automático ("Sim" no diálogo ou o botão das Configurações), epoch ms; null = não */
   autoAdoptedAt: number | null
+  /** v0.16.0 (Adendo v3.0): o anexo do avulso (só local), o estado do download e o arquivo baixado */
+  media: PendingMedia | null
+  mediaState: 'pending' | 'ready' | 'failed' | null
+  mediaPath: string | null
+  mediaAttempts: number
+  mediaNextAt: number
+}
+
+function parseMediaJson(raw: unknown): PendingMedia | null {
+  if (typeof raw !== 'string' || !raw) return null
+  try {
+    const v = JSON.parse(raw) as PendingMedia
+    return v && typeof v.url === 'string' && typeof v.mime === 'string' && typeof v.kind === 'string' ? v : null
+  } catch {
+    return null
+  }
+}
+
+/** v0.16.0: o anexo de um follow-up para a interface (nunca o endereço nem o caminho). */
+export function attachmentViewOf(f: Pick<FollowupRow, 'media' | 'mediaState'>): AttachmentView | null {
+  if (!f.media) return null
+  return { kind: f.media.kind, fileName: f.media.fileName, ptt: f.media.ptt, ready: f.mediaState === 'ready' }
 }
 
 /**
@@ -84,7 +106,12 @@ function toRow(r: Row): FollowupRow {
     autoOff: r.auto_off === 1,
     autoAttempts: r.auto_attempts ?? 0,
     autoSendOff: r.auto_send_off === 1,
-    autoAdoptedAt: r.auto_adopted_at ?? null
+    autoAdoptedAt: r.auto_adopted_at ?? null,
+    media: parseMediaJson(r.media_json),
+    mediaState: r.media_state ?? null,
+    mediaPath: r.media_path ?? null,
+    mediaAttempts: r.media_attempts ?? 0,
+    mediaNextAt: r.media_next_at ?? 0
   }
 }
 
@@ -101,7 +128,8 @@ export function followupView(f: FollowupRow & { jid: string }): FollowupView {
     sentAt: f.sentAt,
     reason: f.reason,
     sendError: f.sendError,
-    auto: null
+    auto: null,
+    media: attachmentViewOf(f)
   }
 }
 
@@ -130,10 +158,25 @@ export class FollowupRepo {
     const now = this.clock.now()
     const res = this.db
       .prepare(
-        `INSERT OR IGNORE INTO copiloto_followups(id, target_json, text, author, created_at, received_at, jid, local_status, reason, updated_at, auto_send, auto_send_off)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO copiloto_followups(id, target_json, text, author, created_at, received_at, jid, local_status, reason, updated_at, auto_send, auto_send_off, media_json, media_state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(f.id, JSON.stringify(f.target), f.text, f.author, f.createdAt, now, jid, status, extra.reason ?? null, now, f.autoSend ? 1 : 0, f.autoSendOff ? 1 : 0)
+      .run(
+        f.id,
+        JSON.stringify(f.target),
+        f.text,
+        f.author,
+        f.createdAt,
+        now,
+        jid,
+        status,
+        extra.reason ?? null,
+        now,
+        f.autoSend ? 1 : 0,
+        f.autoSendOff ? 1 : 0,
+        f.media ? JSON.stringify(f.media) : null,
+        f.media ? 'pending' : null
+      )
     return Number(res.changes) > 0
   }
 
@@ -246,6 +289,7 @@ export class FollowupRepo {
         .prepare(
           `SELECT * FROM copiloto_followups
             WHERE local_status = 'waiting' AND jid IS NOT NULL AND auto_send = 1 AND auto_off = 0
+              AND COALESCE(media_state, 'ready') = 'ready'
               AND MAX(received_at, COALESCE(auto_adopted_at, received_at)) >= ?
             ORDER BY created_at, id`
         )
@@ -287,6 +331,39 @@ export class FollowupRepo {
   /** A opção foi desligada: os horários escolhidos deixam de valer (ligada de novo, escolhe outros). */
   clearAutoSchedule(): void {
     this.db.exec("UPDATE copiloto_followups SET auto_at = NULL WHERE local_status = 'waiting' AND auto_at IS NOT NULL")
+  }
+
+  // --- v0.16.0 (Adendo v3.0): o anexo do avulso ---
+
+  /** O próximo avulso esperando com o anexo para baixar (já pode tentar), ou null. */
+  mediaDue(now: number): FollowupRow | null {
+    const r = this.db
+      .prepare("SELECT * FROM copiloto_followups WHERE media_state = 'pending' AND local_status = 'waiting' AND media_next_at <= ? ORDER BY created_at, id LIMIT 1")
+      .get(now) as Row | undefined
+    return r ? toRow(r) : null
+  }
+
+  /** Quando o próximo anexo de avulso pode ser baixado (epoch ms), ou null. */
+  mediaNextAt(): number | null {
+    const r = this.db.prepare("SELECT MIN(media_next_at) AS t FROM copiloto_followups WHERE media_state = 'pending' AND local_status = 'waiting'").get() as Row
+    return typeof r.t === 'number' ? r.t : null
+  }
+
+  /** O anexo baixou (`ready`, com o arquivo), falhou de vez (`failed`) ou tenta de novo em `nextAt`. */
+  setMedia(id: string, c: { state?: 'ready' | 'failed'; path?: string | null; attempts?: number; nextAt?: number }): boolean {
+    const set: string[] = []
+    const args: Array<string | number | null> = []
+    const put = (col: string, v: string | number | null | undefined) => {
+      if (v === undefined) return
+      set.push(`${col} = ?`)
+      args.push(v)
+    }
+    put('media_state', c.state)
+    put('media_path', c.path)
+    put('media_attempts', c.attempts)
+    put('media_next_at', c.nextAt)
+    if (set.length === 0) return false
+    return Number(this.db.prepare(`UPDATE copiloto_followups SET ${set.join(', ')} WHERE id = ? AND media_state = 'pending'`).run(...args, id).changes) > 0
   }
 
   /** O follow-up que um envio leva (pelo `send_id` gravado), ou null. */

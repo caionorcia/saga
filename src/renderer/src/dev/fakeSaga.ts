@@ -644,6 +644,8 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     groupHistory: { oldestTs: null, groups: 0, messages: 0, pending: 0 },
     historyFetch: null,
     searches: { today: 0, lastAt: null },
+    media: { uploadedToday: 0, queued: 0 },
+    collectiveMessages: 0,
     followupTestUntil: null,
     convosActive: 0,
     campaigns: { queued: 0, nextAt: null },

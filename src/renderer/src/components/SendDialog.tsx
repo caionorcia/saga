@@ -4,6 +4,7 @@ import type { PrepareSendResult, SendDraft } from '../../../shared/send'
 import { outsideHoursText, type SendHoursInfo } from '../../../shared/sendHours'
 import { isForceSend } from '../forceSend'
 import { sendStatusText } from '../format'
+import { attachmentLabel } from '../../../shared/copiloto'
 
 const GENERIC = 'Não foi possível enviar agora. Tente de novo.'
 
@@ -39,6 +40,8 @@ interface DialogProps {
  */
 export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClose, onQueued }: DialogProps) {
   const kind = avulsa ? 'avulsa' : 'reply'
+  // v0.16.0: o rascunho de um follow-up do Copiloto traz o anexo dele (e o texto, a legenda, pode ser vazio)
+  const draftArg = avulsa ? { draftId: avulsa.draftId } : {}
   const [preview, setPreview] = useState<SendPreview | null>(null)
   /** fora do horário e sem "Forçar envio": o que iria sair (sem confirmação válida) */
   const [draft, setDraft] = useState<SendDraft | null>(null)
@@ -76,7 +79,7 @@ export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClo
   useEffect(() => {
     let alive = true
     window.saga
-      .prepareSend({ jid, text: initial, forced, kind })
+      .prepareSend({ jid, text: initial, forced, kind, ...draftArg })
       .then((r) => alive && apply(r))
       .catch(() => alive && (setRefused(true), setError(GENERIC)))
     return () => {
@@ -96,7 +99,7 @@ export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClo
     setError(null)
     setBusy(true)
     try {
-      apply(await window.saga.prepareSend({ jid, text, forced: on, kind }))
+      apply(await window.saga.prepareSend({ jid, text, forced: on, kind, ...draftArg }))
     } catch {
       setError(GENERIC)
     } finally {
@@ -105,7 +108,7 @@ export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClo
   }
 
   const confirm = async () => {
-    if (!preview || inFlight.current || !text.trim()) return
+    if (!preview || inFlight.current || (!text.trim() && !preview.media)) return
     inFlight.current = true
     setBusy(true)
     setError(null)
@@ -113,7 +116,7 @@ export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClo
       let p: SendPreview | null = preview
       // o texto mudou no diálogo: a confirmação vale para o texto novo
       if (text.trim() !== p.text) {
-        p = apply(await window.saga.prepareSend({ jid, text, forced, kind }))
+        p = apply(await window.saga.prepareSend({ jid, text, forced, kind, ...draftArg }))
         if (!p) return
       }
       const r = avulsa
@@ -126,7 +129,7 @@ export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClo
       setError(r.code === 'outside_hours' ? null : r.message)
       // confirmação vencida (ou o horário acabou): prepara outra para o próximo clique
       if (r.code === 'not_confirmed' || r.code === 'outside_hours') {
-        const again = await window.saga.prepareSend({ jid, text, forced, kind })
+        const again = await window.saga.prepareSend({ jid, text, forced, kind, ...draftArg })
         if (again.ok || again.code === 'outside_hours') apply(again)
       }
     } catch {
@@ -181,9 +184,15 @@ export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClo
             <span className="send-quote-text">{shown.quote.text}</span>
           </blockquote>
         )}
+        {shown?.media && (
+          <p className="send-attachment" data-testid="send-attachment">
+            <span aria-hidden="true">📎 </span>
+            Anexo: <strong>{attachmentLabel(shown.media)}</strong>
+          </p>
+        )}
         {shown && (
           <>
-            <label htmlFor="send-text">Mensagem</label>
+            <label htmlFor="send-text">{shown.media ? (shown.media.kind === 'audio' ? 'Mensagem (o áudio vai sem texto)' : 'Legenda') : 'Mensagem'}</label>
             <textarea id="send-text" ref={textRef} rows={6} value={text} maxLength={maxChars} onChange={(e) => setText(e.target.value)} />
             <p className="muted small send-how">{sendHowText(o?.typing === true, o?.markRead === true)}</p>
           </>
@@ -214,7 +223,7 @@ export function SendDialog({ jid, text: initial, extras, avulsa, maxChars, onClo
             Cancelar
           </button>
           {!refused && (
-            <button type="submit" className="btn btn-primary" disabled={!preview || busy || !text.trim()}>
+            <button type="submit" className="btn btn-primary" disabled={!preview || busy || (!text.trim() && !preview.media)}>
               {busy ? 'Enviando…' : hours && forced ? 'Enviar mesmo assim' : 'Enviar'}
             </button>
           )}
@@ -265,6 +274,11 @@ export function SendStatus({ send, onResend }: StatusProps) {
   }
   return (
     <div className={`send-status send-${tone}`} role="status" aria-live="polite">
+      {send.media && (
+        <span className="small send-status-attachment" data-testid="send-status-attachment">
+          📎 {attachmentLabel(send.media)}
+        </span>
+      )}
       <span className="send-status-text">
         {(send.status === 'typing' || send.status === 'sending') && <span className="spinner spinner-small" aria-hidden="true" />}
         {sendStatusText(send, now)}

@@ -9,6 +9,7 @@
 import { DRAFT_ID_RE } from '../../shared/send'
 import { CAMPAIGN_LIMITS, CAMPAIGN_WINDOW, CONVO_LIMITS, FOLLOWUP_LIMITS, type ConvoGoal, type ConvoType, type FollowupStatus } from '../../shared/copiloto'
 import { chatKey, isRosterHash, phoneVariants, rosterHash } from './identity'
+import { SEND_MIME_ALLOW, baseMime } from '../media'
 
 export type FollowupTarget = { kind: 'individual'; phone_hashes: string[] } | { kind: 'group'; chat_key: string }
 
@@ -29,6 +30,45 @@ export interface PendingFollowup {
   autoSend: boolean
   /** v0.15.2: veio `auto_send` explícito que não liga (ex.: `false`): cartão, e nunca adotado pelo "Sim" */
   autoSendOff: boolean
+  /** v0.16.0 (Adendo v3.0): o anexo que vai junto (baixado antes de poder sair); null = só texto */
+  media?: PendingMedia | null
+  /** v0.16.0: veio um `media` fora do contrato (tipo não aceito, endereço inválido): vai como "anexo_indisponivel" */
+  mediaInvalid?: boolean
+}
+
+/** v0.16.0 (Adendo v3.0): o `media` de um avulso (o endereço assinado fica só neste computador, nunca no registro). */
+export interface PendingMedia {
+  url: string
+  mime: string
+  kind: 'image' | 'audio' | 'document' | 'video'
+  fileName: string | null
+  caption: string | null
+  ptt: boolean
+}
+
+/**
+ * v0.16.0: o `media` do avulso. Ausente → `{media: null}`; fora do contrato (endereço que não é https, tipo de anexo ou
+ * MIME fora da lista) → `{invalid: true}` (o item vale, e volta ao Copiloto como "anexo_indisponivel").
+ */
+export function parseMedia(v: unknown): { media: PendingMedia | null; invalid: boolean } {
+  if (v === undefined || v === null) return { media: null, invalid: false }
+  const m = v as { url?: unknown; mime?: unknown; kind?: unknown; file_name?: unknown; caption?: unknown; ptt?: unknown }
+  if (typeof m !== 'object' || Array.isArray(m)) return { media: null, invalid: true }
+  const kind = m.kind
+  if (kind !== 'image' && kind !== 'audio' && kind !== 'document' && kind !== 'video') return { media: null, invalid: true }
+  if (typeof m.url !== 'string' || m.url.length > 4096) return { media: null, invalid: true }
+  try {
+    const u = new URL(m.url)
+    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) return { media: null, invalid: true }
+  } catch {
+    return { media: null, invalid: true }
+  }
+  const mime = baseMime(m.mime)
+  if (!mime || !SEND_MIME_ALLOW[kind].has(mime)) return { media: null, invalid: true }
+  const str = (x: unknown, max: number): string | null => (typeof x === 'string' && x.trim() ? [...x.trim()].slice(0, max).join('') : null)
+  // o nome do arquivo vai ao WhatsApp como veio, sem caminho nem caracteres de controle
+  const fileName = str(m.file_name, 200)?.replace(/[\\/\u0000-\u001f]/g, '_') ?? null
+  return { media: { url: m.url, mime, kind, fileName, caption: str(m.caption, FOLLOWUP_LIMITS.textChars), ptt: kind === 'audio' && m.ptt === true }, invalid: false }
 }
 
 /**
@@ -138,16 +178,21 @@ function parseAuthor(v: unknown): { ok: boolean; author: string | null } {
 
 /** Um item da fila; null se fora do contrato (fica de fora, sem quebrar os outros). Só o avulso (v1.1 e v2). */
 export function parseFollowup(v: unknown): PendingFollowup | null {
-  const f = v as { id?: unknown; target?: unknown; text?: unknown; author?: unknown; created_at?: unknown; auto_send?: unknown; type?: unknown } | null
+  const f = v as { id?: unknown; target?: unknown; text?: unknown; author?: unknown; created_at?: unknown; auto_send?: unknown; type?: unknown; media?: unknown } | null
   if (!f || typeof f !== 'object') return null
   if (f.type !== undefined && f.type !== 'avulso') return null
+  // v0.16.0 (Adendo v3.0): anexo opcional; com anexo, o texto pode vir vazio (vira a legenda quando há)
+  const pm = parseMedia(f.media)
+  const withMedia = f.media !== undefined && f.media !== null
   // o id vira o id do rascunho da mensagem avulsa: precisa caber no formato dele (o uuid do Copiloto cabe)
   if (typeof f.id !== 'string' || !DRAFT_ID_RE.test(f.id)) return null
   const target = parseTarget(f.target)
   if (!target) return null
-  if (typeof f.text !== 'string') return null
-  const text = f.text.trim()
-  if (!text || [...text].length > FOLLOWUP_LIMITS.textChars) return null
+  if (typeof f.text !== 'string' && !(withMedia && (f.text === null || f.text === undefined))) return null
+  const raw = typeof f.text === 'string' ? f.text.trim() : ''
+  // com anexo: a legenda (`caption`), senão o texto; o áudio no WhatsApp não tem legenda (vai só o arquivo)
+  const text = pm.media ? (pm.media.kind === 'audio' ? '' : (pm.media.caption ?? raw)) : raw
+  if ((!text && !withMedia) || [...text].length > FOLLOWUP_LIMITS.textChars) return null
   const a = parseAuthor(f.author)
   if (!a.ok) return null
   if (typeof f.created_at !== 'string') return null
@@ -157,7 +202,7 @@ export function parseFollowup(v: unknown): PendingFollowup | null {
   // ligada e todas as travas do envio automático); só um `auto_send` explícito que não seja `true` mantém o cartão
   const missing = f.auto_send === undefined || f.auto_send === null
   const autoSend = f.auto_send === true || missing
-  return { id: f.id, target, text, author: a.author, createdAt, autoSend, autoSendOff: !autoSend }
+  return { id: f.id, target, text, author: a.author, createdAt, autoSend, autoSendOff: !autoSend, media: pm.media, mediaInvalid: pm.invalid }
 }
 
 /** Texto curto de uma linha (pendência, observação), cortado no limite; vazio → null. */

@@ -683,6 +683,9 @@ select { font: inherit; color: inherit; width: 100%; border: 1px solid var(--bor
 .fu-card { border-color: var(--accent); border-left-width: 4px; }
 .fu-byline { margin: 0 0 6px; }
 .fu-text { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* v0.16.0: o anexo que vai junto (mensagem do Copiloto, confirmação e o estado do envio) */
+.fu-attachment, .send-attachment { margin: 0 0 8px; overflow-wrap: anywhere; }
+.send-status-attachment { margin-right: 8px; overflow-wrap: anywhere; }
 .fu-result { margin: 4px 0 0; }
 .fu-ok { color: var(--accent-text); }
 .fu-bad { color: var(--bad-text); }

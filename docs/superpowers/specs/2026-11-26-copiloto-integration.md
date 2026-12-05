@@ -16,7 +16,7 @@ Não são enviados:
 - chaves de IA;
 - a memória de estilo (respostas aprovadas);
 - a base de conhecimento;
-- arquivos de mídia (vai só "tem anexo");
+- arquivos de mídia (vai só "tem anexo"; Adendo v3.0: os anexos de até 16 MB vão, ver no fim);
 - nada de contatos que não sejam mentorados cadastrados.
 
 ## Arquitetura
@@ -848,7 +848,14 @@ administrador.
 
 ---
 
-# Proposta v3.0 — tempo real, anexos e grupos coletivos (2026-12-05, para o Copiloto aprovar)
+# Adendo v3.0 (aprovado em 2026-12-05)
+
+Tempo real, anexos e grupos coletivos. Aprovado pelo dono e pela equipe do Copiloto exatamente como está abaixo, com:
+16 MB por arquivo; mensagens novas + últimos 30 dias; o arquivo do áudio também vai (além da transcrição); grupos
+coletivos com os últimos 30 dias + as novas, `chat.phones: []` e a chave `chat.collective`, e quem não é mentorado nem
+da equipe só com o nome (nunca o telefone); nada de alertas, `reply_state` ou resumos dos coletivos; anexo do avulso pela
+fila, com URL assinada válida por ≥ 1 h e `ptt` para áudio de voz; tempo real: eventos em ~3 s e `followups_pending` a
+cada 30 s.
 
 ## 1. Tempo real (sem mudar o formato)
 - SagaZap → Copiloto: o SagaZap passa a enviar cada mensagem nova em até ~3 s depois que ela chega no WhatsApp
@@ -897,3 +904,43 @@ Os 4 grupos escolhidos em "Grupos da mentoria" (`comunidade_saga`, `comunidade_l
 - Não exigem mentorado: o Copiloto grava com `mentorado_id` nulo e liga cada mensagem ao mentorado **pelo remetente**
   (`sender.phone` de mentorado ou da equipe, mesmas regras da v1.5; outras pessoas só com `sender.name`).
 - Nada de `reply_state`, alertas ou resumos desses grupos (são grupos grandes); só mensagens (e anexos, item 2).
+
+## Implementação no SagaZap (v0.16.0)
+- **Tempo real.** Toda mudança capturada (mensagem nova, transcrição, envio, anexo baixado) chama a volta do envio em
+  até 0,7 s (rajadas viram uma volta só); o lote sai assim que o intervalo de 2 s entre requisições permitir (~3 s no
+  pior caso). Continua uma requisição por vez, com a espera crescente depois de falhas. `followups_pending` a cada 30 s
+  (antes 5 min); `search_pending` continua a cada 60 s; as duas nunca saem juntas (2 s entre elas). Com uma carga grande
+  na fila, a busca de follow-ups não espera mais de 60 s.
+- **Anexos (receber).** Para as conversas que vão ao Copiloto (mentorados e coletivos), mensagens dos últimos 30 dias:
+  imagem, vídeo e documento até 16 MB e o arquivo do áudio (além da transcrição). Figurinha, localização e contato não
+  vão. Imagem, vídeo e documento passam a guardar a chave da mídia (sem a miniatura); as guardadas antes desta versão
+  não têm a chave e seguem só com `has_media: true`. O download é um job novo (`download_media`) da fila do WhatsApp,
+  com limitador próprio e gravado (8–20 s entre downloads, ≤ 120/h, ≤ 1500/dia), pausado junto com os áudios (conexão
+  fechada, disco abaixo de 1 GB, "Pausar tudo"). Erro sem volta (mídia expirada/apagada, sem chave, não descriptografa)
+  → "indisponível" (como os áudios da v0.12.3), sem pedir reenvio ao celular de ninguém. O áudio usa o mesmo arquivo da
+  transcrição (`<id>.ogg`), que fica guardado; imagem/vídeo/documento são apagados depois da subida confirmada.
+- O evento `message` sai logo, sem esperar o anexo; quando o arquivo sobe (`media_upload_url` → `ok` + PUT com o
+  `Content-Type` do arquivo, ou `exists`), a mesma mensagem é reenviada com `media` (mesmo id: o Copiloto atualiza).
+  400/404/resposta fora do contrato (servidor antigo) → as subidas pausam (30 min, crescente até 12 h) e o anexo tenta
+  de novo até 6 vezes; 429/5xx/rede → espera crescente (1 → 30 min). 413 → grande demais. Registro: só status e
+  contagens (nunca o endereço, o caminho ou o nome do arquivo). Uma vez depois da atualização, os anexos dos últimos 30
+  dias das conversas que já iam ao Copiloto entram na fila.
+- **Anexos (enviar).** O avulso com `media` válido é baixado logo que chega (HTTPS, sem redirecionamento, ≤ 16 MB pelo
+  cabeçalho e pelo corpo, tipo conferido contra a lista aceita por tipo de anexo) e guardado na pasta de mídia. Até
+  baixar, o item não abre nem sai sozinho ("baixando…" no cartão). Falha de vez (4xx, grande demais, tipo diferente,
+  `media` fora do contrato, ou 3 tentativas de rede/5xx) → `failed` com `reason: "anexo_indisponivel"`. O envio segue o
+  caminho do avulso de sempre (confirmação/automático, nunca duas vezes, estado desconhecido nunca reenviado, tetos,
+  horário, regra dos 30 dias, freio) e sai como imagem/vídeo/documento com a legenda (`caption ?? text`) ou áudio (de
+  voz com `ptt: true`; o WhatsApp não tem legenda em áudio, então o texto do áudio não vai). Com anexo, o texto pode ser
+  vazio. O anexo aparece no cartão, na confirmação e no estado do envio na conversa. O arquivo sumiu antes de sair →
+  `anexo_indisponivel`. Os arquivos de avulsos já encerrados são apagados (com mais de 1 dia) a cada atualização do
+  roster.
+- **Grupos coletivos.** Os grupos escolhidos em "Grupos da mentoria" (numa comunidade, ela e o grupo de avisos dela) vão
+  com `chat: {key, kind: 'group', name, phones: [], collective: '<chave da marca>'}`, sem exigir mentorado nem a regra
+  "só da equipe"; a exclusão à mão continua valendo. Remetente pelas regras da v1.5. Nunca `reply_state`, alertas nem
+  resumos; não contam como grupo de mentorado para follow-ups, pesquisas e a busca no celular. Ao mudar a escolha (e
+  uma vez depois da atualização, `copiloto.collectiveV0160`), a carga dos últimos 30 dias dos grupos que entraram ou
+  saíram é refeita com os mesmos ids (um grupo de mentorado que virou coletivo é reenviado com o `chat` novo).
+- Configurações › Copiloto da Saga: "Anexos: X enviados hoje, Y na fila" e "Grupos coletivos: N mensagens enviadas"
+  (só contagens).
+- Banco: schema v34 (`copiloto_media`; colunas `media_*` em `copiloto_followups`; `media_json` em `sends`).

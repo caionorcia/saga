@@ -3,8 +3,9 @@ import type { AiErrorCode, Analysis, KbSource, MessageView, SendView } from '../
 import { KbSources } from './KbSources'
 import { SendDialog, SendStatus } from './SendDialog'
 import { FollowupSection, followupByline, useConvos } from './Followups'
-import type { FollowupView } from '../../../shared/copiloto'
-import { CONVO_FINAL, FOLLOWUP_LIMITS } from '../../../shared/copiloto'
+import type { AttachmentView, FollowupView } from '../../../shared/copiloto'
+import { CONVO_FINAL, FOLLOWUP_LIMITS, attachmentLabel } from '../../../shared/copiloto'
+import type { SendAttachment } from '../../../shared/send'
 
 type View =
   | { kind: 'loading' }
@@ -571,6 +572,18 @@ const ACTIVE: ReadonlySet<SendView['status']> = new Set(['queued', 'typing', 'se
  * das respostas (token de uso único, ritmo, tetos, horário com "Forçar envio", "digitando…"). Sem citação, sem memória.
  * O id do rascunho nasce quando a caixa abre: o mesmo rascunho com o mesmo texto nunca envia duas vezes.
  */
+/** v0.16.0 (Adendo v3.0): o anexo que vai junto com a mensagem do Copiloto (só o tipo e o nome). */
+export function AttachmentLine({ media }: { media: AttachmentView | SendAttachment }) {
+  const pending = 'ready' in media && !media.ready
+  return (
+    <p className="small fu-attachment" data-testid="attachment-line">
+      <span aria-hidden="true">📎 </span>
+      Anexo: <strong>{attachmentLabel(media)}</strong>
+      {pending && <span className="muted"> · baixando…</span>}
+    </p>
+  )
+}
+
 export function AvulsaComposer({
   jid,
   drafts,
@@ -660,6 +673,7 @@ export function AvulsaComposer({
           {followupByline(followup)}. Revise e edite à vontade: só sai depois da confirmação, com as travas de sempre.
         </p>
       )}
+      {followup?.media && <AttachmentLine media={followup.media} />}
       <textarea
         id={`avulsa-${draftId}`}
         ref={areaRef}
@@ -691,7 +705,7 @@ export function AvulsaComposer({
           </button>
         )}
         {!busy && send?.status !== 'sent' && (
-          <button type="button" className="btn btn-primary" onClick={() => setSending(true)} disabled={!text.trim()}>
+          <button type="button" className="btn btn-primary" onClick={() => setSending(true)} disabled={!text.trim() && !followup?.media}>
             Enviar
           </button>
         )}

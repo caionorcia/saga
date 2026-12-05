@@ -12,7 +12,7 @@ export interface LimitConfig {
   minBilledSec?: number
 }
 
-export type LimiterName = 'wa_media' | 'wa_profile' | 'groq_audio' | 'llm' | 'classify' | 'wa_send' | 'wa_history'
+export type LimiterName = 'wa_media' | 'wa_profile' | 'groq_audio' | 'llm' | 'classify' | 'wa_send' | 'wa_history' | 'wa_attach'
 
 export const LIMITS: Record<LimiterName, LimitConfig> = {
   wa_media: { minGapMs: 4000, maxGapMs: 12000, perHour: 300, perDay: 2000 },
@@ -37,7 +37,12 @@ export const LIMITS: Record<LimiterName, LimitConfig> = {
    * v0.8.3: pedidos de histórico dos grupos ao celular: um a cada 20–30 s, no máximo 60 por hora e por dia (além do
    * limite gravado de 60 por dia local da busca, `src/core/wa/groupHistory.ts`)
    */
-  wa_history: { minGapMs: 20_000, maxGapMs: 30_000, perHour: 60, perDay: 60 }
+  wa_history: { minGapMs: 20_000, maxGapMs: 30_000, perHour: 60, perDay: 60 },
+  /**
+   * v0.16.0 (Adendo v3.0): downloads de anexos (imagem, áudio, vídeo, documento) que vão ao Copiloto: um a cada 8–20 s,
+   * no máximo 120 por hora e 1500 por dia (gravado: reiniciar não zera). Separado dos áudios das transcrições.
+   */
+  wa_attach: { minGapMs: 8_000, maxGapMs: 20_000, perHour: 120, perDay: 1500 }
 }
 
 const HOUR = 3_600_000

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CopilotoStatus } from '../../../shared/copiloto'
-import { CAMPAIGN_AUTO, CAMPAIGN_BRAKE_TEXT, FOLLOWUP_AUTO, COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine } from '../../../shared/copiloto'
+import { CAMPAIGN_AUTO, CAMPAIGN_BRAKE_TEXT, FOLLOWUP_AUTO, COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine, mediaLine, collectiveLine } from '../../../shared/copiloto'
 import { formatDay, formatTime } from '../format'
 import { Group, Info } from './SettingsParts'
 import { MentorGroups } from './MentorGroups'
@@ -372,6 +372,18 @@ export function CopilotoSection() {
             )}
             <span data-testid="copiloto-searches">{searchesLine(st.searches)}</span>
             <br />
+            {st.media && (
+              <>
+                <span data-testid="copiloto-media">{mediaLine(st.media)}</span>
+                <br />
+              </>
+            )}
+            {st.collectiveMessages !== undefined && (
+              <>
+                <span data-testid="copiloto-collective">{collectiveLine(st.collectiveMessages)}</span>
+                <br />
+              </>
+            )}
             Pendentes: {st.pending} · Último envio: {st.lastSentAt ? when(st.lastSentAt) : 'ainda não'}
             {st.lastError && !st.authFailed && (
               <>

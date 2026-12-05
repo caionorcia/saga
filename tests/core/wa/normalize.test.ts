@@ -165,7 +165,9 @@ describe('normalize', () => {
     const n = normalize(load('image-caption'))!
     expect(n.kind).toBe('other')
     expect(n.text).toBe('Olha isso')
-    expect(n.mediaKeyJson).toBeNull()
+    // v0.16.0 (Adendo v3.0): a chave da mídia fica guardada (o anexo pode ir ao Copiloto), sem a miniatura
+    expect(n.mediaKeyJson).toContain('imageMessage')
+    expect(n.mediaKeyJson).not.toContain('jpegThumbnail')
   })
 
   it('imagem/vídeo/documento sem legenda usam rótulos', () => {

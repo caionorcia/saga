@@ -9,9 +9,13 @@
  *   últimos 30 dias. v0.12.0 (contrato v1.5): com ele vêm os `team_phones` (a equipe da Saga), guardados juntos.
  * - Registro: só contagens e códigos de status. Nunca o conteúdo, telefones, o endereço ou o código.
  */
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Clock } from '../clock'
 import { senderOf, type MessageRow, type Repo } from '../db/repo'
-import type { OutboxRow } from '../db/copilotoRepo'
+import type { MediaRow, OutboxRow } from '../db/copilotoRepo'
+import { ATTACHMENT_LIMITS, SEND_MIME_ALLOW, attachmentFileName, attachmentInfo, baseMime } from '../media'
 import type { Cipher } from '../settings'
 import {
   COPILOTO_TEXT,
@@ -65,7 +69,18 @@ export const COPILOTO_LIMITS = {
    * v0.8.3: depois de um histórico importado (aparelho vinculado de novo por QR, ou a busca no celular), os follow-ups que
    * chegarem até este tempo depois ficam para a confirmação do mentor (nada sai sozinho por causa do histórico antigo)
    */
-  historyHoldMs: 24 * 60 * 60_000
+  historyHoldMs: 24 * 60 * 60_000,
+  /** v0.16.0 (Adendo v3.0): algo mudou (mensagem, transcrição…): a volta roda em até isto (o lote sai em ~3 s) */
+  realtimeDebounceMs: 700,
+  /** v0.16.0: subida de um anexo (PUT no Storage do Copiloto) e download do anexo de um avulso */
+  mediaTimeoutMs: 120_000,
+  /** v0.16.0: tentativas de subir um anexo antes de desistir dele (o evento já foi sem `media`) */
+  mediaMaxAttempts: 6,
+  /** v0.16.0: servidor sem `media_upload_url` (400/404/resposta fora do contrato): pausa as subidas e espera crescente */
+  mediaUnsupportedPauseMs: 30 * 60_000,
+  mediaUnsupportedMaxMs: 12 * 60 * 60_000,
+  /** v0.16.0: tentativas de baixar o anexo de um avulso (rede/5xx) antes de devolver "anexo_indisponivel" */
+  outMediaMaxAttempts: 3
 } as const
 
 const DAY = 24 * 60 * 60_000
@@ -118,7 +133,14 @@ export const COPILOTO_KEYS = {
    */
   teamRepairDone: 'copiloto.teamRepairV0120',
   /** v0.12.0: os grupos que o mentor tirou do Copiloto ("Não enviar este grupo ao Copiloto"): JSON com os JIDs */
-  excludedGroups: 'copiloto.excludedGroups'
+  excludedGroups: 'copiloto.excludedGroups',
+  /**
+   * v0.16.0 (Adendo v3.0): os grupos coletivos da última carga (JSON `[[jid, chave], …]`). Diferente dos de agora (ou
+   * ausente: a primeira abertura desta versão): a carga deles (últimos 30 dias) é feita de novo, uma vez.
+   */
+  collectiveJids: 'copiloto.collectiveV0160',
+  /** v0.16.0: os anexos das conversas que já iam ao Copiloto (últimos 30 dias) já foram anotados, uma vez ('1') */
+  mediaBackfillDone: 'copiloto.mediaBackfillV0160'
 } as const
 
 /** v0.11.2: depois de vincular por QR, o reenvio pelos remetentes espera o histórico chegar. */
@@ -169,6 +191,10 @@ export interface CopilotoSyncDeps {
   requestGroupMeta?: (groupJid: string) => void
   /** v0.12.0: quem é da equipe neste computador mudou ("Para responder" muda: a lista de conversas busca de novo) */
   onTeamChanged?: () => void
+  /** v0.16.0 (Adendo v3.0): a pasta dos arquivos de mídia (anexos baixados ficam aqui até subir) */
+  mediaDir?: string
+  /** v0.16.0: pede o download de um anexo pela fila do WhatsApp (job `download_media`, limitador próprio) */
+  requestMediaDownload?: (msgId: string, ts: number) => void
 }
 
 /** v0.8.1: o que o reenvio do histórico dos grupos pôs na fila (só contagens). */
@@ -182,6 +208,22 @@ interface Roster {
 }
 
 type PostResult = { kind: 'network' } | { kind: 'http'; status: number; body: unknown }
+
+/** v0.16.0: o caminho no Storage do Copiloto (`sagazap/<ano>/<mes>/<sha256>.<ext>`): só caracteres seguros, sem "..". */
+export function isMediaPath(v: string): boolean {
+  return v.length > 0 && v.length <= 512 && /^[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(v) && !v.includes('..')
+}
+
+/** v0.16.0: endereço https sem usuário/senha. */
+export function isHttpsUrl(v: string): boolean {
+  if (v.length > 4096) return false
+  try {
+    const u = new URL(v)
+    return u.protocol === 'https:' && !!u.hostname && !u.username && !u.password
+  } catch {
+    return false
+  }
+}
 
 export class CopilotoSync {
   private readonly repo: Repo
@@ -219,12 +261,21 @@ export class CopilotoSync {
   /** v0.15.1: a última contagem de janelas ignoradas registrada (a mesma não se repete a cada busca) */
   private lastBadWindowLog = '0/0'
   private convoReportFailures = 0
+  /** v0.16.0: quando a última busca de follow-ups saiu (com eventos na fila, ela espera no máximo 60 s depois dela) */
+  private lastFollowupPollAt: number
+  /** v0.16.0 (tempo real): a volta pedida por uma mudança (epoch ms); null = nenhuma */
+  private wantAt: number | null = null
+  private timerAt: number | null = null
+  /** v0.16.0: subidas de anexos pausadas até (servidor sem `media_upload_url`) e as recusas seguidas dele */
+  private mediaPausedUntil = 0
+  private mediaUnsupported = 0
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria */
   readonly membership: GroupMembership
 
   constructor(private readonly deps: CopilotoSyncDeps) {
     this.repo = deps.repo
     this.lastSearchPollAt = deps.clock.now()
+    this.lastFollowupPollAt = deps.clock.now()
     this.membership = new GroupMembership({
       repo: deps.repo,
       clock: deps.clock,
@@ -489,7 +540,9 @@ export class CopilotoSync {
       campaignsAdoptable: this.campaignsAdoptable(),
       followupsAdoptable: this.followupsAdoptable(),
       autoFollowupsQueue: this.autoFollowupsQueue(),
-      membership: this.membership.view()
+      membership: this.membership.view(),
+      media: this.repo.copiloto.mediaCounts(localDay(this.deps.clock.now())),
+      collectiveMessages: this.repo.copiloto.doneMessagesIn([...this.collectiveMap().keys()])
     }
   }
 
@@ -605,6 +658,8 @@ export class CopilotoSync {
     const groups = this.repo.copiloto.groupJids()
     const people = this.repo.copiloto.listChats().filter((c) => !c.isGroup).map((c) => c.jid)
     for (const jid of [...people, ...groups]) {
+      // v0.16.0: os grupos coletivos não entram na busca no celular (são grandes; só as novas e os últimos 30 dias)
+      if (b.isCollective(jid)) continue
       if (!b.chat(jid)) {
         if (jid.endsWith('@g.us') && !this.repo.copiloto.chat(jid) && b.groupPhones(jid).length > 0) noAnchor++
         continue
@@ -779,17 +834,38 @@ export class CopilotoSync {
     if (!this.stopped) this.schedule(0)
   }
 
+  /**
+   * v0.16.0 (Adendo v3.0, tempo real): algo capturado mudou (mensagem nova, transcrição, envio…). A volta roda em até
+   * 0,7 s (rajadas viram uma volta só) e o lote sai assim que o intervalo de 2 s entre requisições permitir: ~3 s no
+   * pior caso. Continua uma requisição por vez, com a espera crescente depois de falhas (o `nextRequestAt` vale).
+   */
+  changed(): void {
+    if (this.stopped || !this.enabled()) return
+    const at = this.deps.clock.now() + COPILOTO_LIMITS.realtimeDebounceMs
+    this.wantAt = this.wantAt === null ? at : Math.min(this.wantAt, at)
+    // já vai rodar antes disso: nada a fazer
+    if (this.timer && this.timerAt !== null && this.timerAt <= at) return
+    this.schedule(COPILOTO_LIMITS.realtimeDebounceMs)
+  }
+
   private clearTimer(): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.timerAt = null
   }
 
   private schedule(ms: number): void {
     this.clearTimer()
     if (this.stopped) return
+    // v0.16.0: uma mudança pedida durante a volta anterior não espera a volta ociosa (15 s)
+    const now = this.deps.clock.now()
+    if (this.wantAt !== null) ms = Math.min(ms, Math.max(0, this.wantAt - now))
+    this.timerAt = now + Math.max(0, ms)
     this.timer = setTimeout(
       () => {
         this.timer = null
+        this.timerAt = null
+        this.wantAt = null
         void this.tick()
           .then((next) => {
             if (next !== null) this.schedule(next)
@@ -839,6 +915,7 @@ export class CopilotoSync {
         this.repo.followups.prune(now - COPILOTO_LIMITS.keepDoneMs)
         this.repo.convos.prune(now - COPILOTO_LIMITS.keepDoneMs)
         this.repo.campaigns.prune(now - COPILOTO_LIMITS.keepDoneMs)
+        void this.cleanupOutMedia()
       } else if (r.auth) {
         return null
       } else {
@@ -849,6 +926,9 @@ export class CopilotoSync {
     // v0.7.0: relatórios de follow-up primeiro (o mentor já agiu); a busca de novos vem depois dos eventos
     const fu = await this.followupReports(url, code, now, wait)
     if (fu !== undefined) return fu
+    // v0.16.0 (Adendo v3.0): o anexo de um avulso do Copiloto (o endereço assinado vale ≥ 1 h: baixa logo que chega)
+    const fm = await this.followupMediaStep(now, wait)
+    if (fm !== undefined) return fm
     // v0.9.0: pesquisas do Copiloto (alguém da equipe espera): um resultado pronto sai antes dos eventos; a consulta de
     // 60 s espera a vez dos eventos, mas nunca mais de 2 min (a carga inicial não segura as pesquisas até expirarem)
     const sr = await this.searchStep(url, code, now, wait, false)
@@ -873,6 +953,8 @@ export class CopilotoSync {
       (this.deps.waReady?.() ?? true)
     )
       this.repairSendersNow(set)
+    // v0.16.0 (Adendo v3.0): grupos coletivos novos (ou a primeira abertura desta versão): a carga deles, uma vez
+    if (this.syncCollective()) this.regroupAt = 0
     // v0.8.1: grupo que passou a casar (participantes conhecidos depois, @lid que ganhou telefone): carga dele agora
     if (now >= this.regroupAt) {
       this.refreshTeam()
@@ -880,6 +962,16 @@ export class CopilotoSync {
       this.regroupAt = now + COPILOTO_LIMITS.regroupEveryMs
     }
     const processed = this.processDirty(set)
+    // v0.16.0: os anexos dos últimos 30 dias das conversas que já iam ao Copiloto, uma vez depois da atualização
+    if (this.repo.getSetting(K.mediaBackfillDone) !== '1' && waOk) this.backfillMedia(set)
+    // v0.16.0 (Adendo v3.0): as respostas da caixa de entrada do Copiloto não esperam uma carga grande inteira: com
+    // eventos na fila, a busca de follow-ups sai no máximo 60 s depois da anterior
+    if (now >= this.followupPollAt && now - this.lastFollowupPollAt >= FOLLOWUP_LIMITS.maxPollDelayMs && this.repo.copiloto.nextDueAt() !== null) {
+      if (wait > 0) return wait
+      await this.pollFollowups(url, code)
+      if (this.repo.getSetting(K.authFailed) === '1') return null
+      return COPILOTO_LIMITS.gapMs
+    }
     if (wait > 0) return wait
     const rows = this.repo.copiloto.due(now, this.maxBatch)
     if (rows.length > 0) {
@@ -888,6 +980,20 @@ export class CopilotoSync {
       return Math.max(this.nextRequestAt - this.deps.clock.now(), COPILOTO_LIMITS.gapMs)
     }
     if (processed > 0 || this.repo.copiloto.dirtyCount() > 0) return COPILOTO_LIMITS.gapMs
+    // v0.16.0: a busca de follow-ups (a cada 30 s) e a consulta das pesquisas (a cada 60 s) nunca saem juntas: a de
+    // follow-ups primeiro quando as duas venceram (cada uma é uma requisição, com 2 s entre elas)
+    if (now >= this.followupPollAt && now >= this.searchPollAt && this.searchOut.size === 0) {
+      await this.pollFollowups(url, code)
+      if (this.repo.getSetting(K.authFailed) === '1') return null
+      return COPILOTO_LIMITS.gapMs
+    }
+    // v0.16.0 (Adendo v3.0): um anexo baixado sobe ao Copiloto (uma requisição por volta, depois dos eventos)
+    const media = now >= this.mediaPausedUntil ? this.repo.copiloto.mediaDueUpload(now) : null
+    if (media) {
+      await this.uploadMedia(url, code, media)
+      if (this.repo.getSetting(K.authFailed) === '1') return null
+      return Math.max(this.nextRequestAt - this.deps.clock.now(), COPILOTO_LIMITS.gapMs)
+    }
     // nenhum evento para sair agora: a consulta das pesquisas do Copiloto (a cada 60 s)
     const idleSearch = await this.searchStep(url, code, now, wait, true)
     if (idleSearch !== undefined) return idleSearch
@@ -907,7 +1013,9 @@ export class CopilotoSync {
       this.followupPollAt,
       this.searchPollAt,
       this.nextSearchOutAt(),
-      this.membership.nextAt(now) ?? Infinity
+      this.membership.nextAt(now) ?? Infinity,
+      Math.max(this.repo.copiloto.mediaNextUploadAt() ?? Infinity, this.mediaPausedUntil),
+      this.followupMediaNextAt()
     )
     return Math.min(COPILOTO_LIMITS.idleMs, Math.max(nextAt - now, COPILOTO_LIMITS.gapMs))
   }
@@ -1215,6 +1323,7 @@ export class CopilotoSync {
       roster,
       team: this.teamSet(),
       excluded: this.excludedGroups(),
+      collective: this.collectiveMap(),
       minTs,
       ...(this.deps.pnForLid ? { pnForLid: this.deps.pnForLid } : {})
     })
@@ -1244,8 +1353,11 @@ export class CopilotoSync {
         const m = this.repo.getMessage(key)
         if (m && m.jid === jid) {
           built = b.message(m)
+          // v0.16.0 (Adendo v3.0): o anexo dela (últimos 30 dias) entra na fila de download
+          if (built) this.ensureMedia(b, m)
           // o mentor escreveu num grupo: o "Respondido no grupo" das conversas individuais dos participantes pode mudar
-          if (m.fromMe && jid.endsWith('@g.us')) {
+          // (v0.16.0: grupo coletivo não tem "Para responder")
+          if (m.fromMe && jid.endsWith('@g.us') && !b.isCollective(jid)) {
             for (const p of this.repo.copiloto.groupParticipants(jid)) if (b.chat(p)) extra.push({ ref: `r:${p}`, jid: p })
           }
         }
@@ -1268,6 +1380,334 @@ export class CopilotoSync {
     if (extra.length) this.repo.copiloto.addDirty(extra)
     if (queued) this.diag('copiloto_queue', `mudanças=${refs.length} eventos na fila=${queued}`)
     return refs.length
+  }
+
+  // --- grupos coletivos (v0.16.0, Adendo v3.0) ---
+
+  /** Os grupos coletivos de agora (JID → chave da marca), pelos grupos escolhidos em "Grupos da mentoria". */
+  collectiveMap(): Map<string, string> {
+    try {
+      return this.membership.collectiveJids()
+    } catch {
+      return new Map()
+    }
+  }
+
+  /**
+   * Os grupos coletivos mudaram desde a última carga (ou é a primeira abertura desta versão): a carga dos que entraram
+   * ou saíram é esquecida e refeita (últimos 30 dias, mesmos ids; o `chat` novo troca o evento). `true` se mudou.
+   * Público para os testes.
+   */
+  syncCollective(): boolean {
+    const now = [...this.collectiveMap()].sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    const raw = JSON.stringify(now)
+    const stored = this.repo.getSetting(K.collectiveJids)
+    if (stored === raw) return false
+    let before: Array<[string, string]> = []
+    try {
+      const v = JSON.parse(stored ?? '[]') as unknown
+      if (Array.isArray(v)) before = v.filter((x): x is [string, string] => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string')
+    } catch {
+      before = []
+    }
+    const old = new Map(before)
+    const cur = new Map(now)
+    let changed = 0
+    for (const jid of new Set([...old.keys(), ...cur.keys()])) {
+      if (old.get(jid) === cur.get(jid)) continue
+      this.repo.copiloto.forgetChat(jid)
+      changed++
+    }
+    this.repo.setSetting(K.collectiveJids, raw)
+    if (changed) this.repo.logEvent('copiloto_groups', `grupos coletivos: ${cur.size} grupo(s); carga dos últimos 30 dias refeita para ${changed}`)
+    return changed > 0
+  }
+
+  // --- anexos (v0.16.0, Adendo v3.0) ---
+
+  /**
+   * O anexo de uma mensagem que vai ao Copiloto (dos últimos 30 dias): anotado uma vez. Imagem, vídeo e documento até
+   * 16 MB e o arquivo do áudio (além da transcrição); figurinha, localização e contato não. Guardada sem a chave da mídia
+   * (antes desta versão): sem arquivo (o evento segue com `has_media`). O download sai pela fila do WhatsApp.
+   */
+  private ensureMedia(b: EventBuilder, m: MessageRow): void {
+    if (m.kind === 'text' || !b.inWindow(m.ts)) return
+    try {
+      if (this.repo.copiloto.mediaGet(m.id)) return
+      const info = attachmentInfo(m.mediaKeyJson)
+      if (!info) return
+      const base = { msgId: m.id, jid: m.jid, kind: info.kind, mime: info.mime, fileName: info.fileName, durationSec: info.durationSec ?? m.durationSec, caption: info.caption }
+      if (info.size !== null && info.size > ATTACHMENT_LIMITS.maxBytes) {
+        this.repo.copiloto.mediaInsert({ ...base, status: 'too_large', localPath: null, size: info.size })
+        return
+      }
+      if (!this.repo.copiloto.mediaInsert({ ...base, status: 'queued', localPath: null, size: info.size })) return
+      this.deps.requestMediaDownload?.(m.id, m.ts)
+    } catch {
+      // o anexo é um extra: nunca segura o evento da mensagem
+    }
+  }
+
+  /** Os anexos dos últimos 30 dias das conversas que já vão ao Copiloto (uma vez, depois da atualização). Público para os testes. */
+  backfillMedia(roster: ReadonlySet<string>): number {
+    const b = this.builder(roster)
+    const since = this.deps.clock.now() - COPILOTO_LIMITS.backfillDays * DAY
+    let n = 0
+    for (const c of this.repo.copiloto.listChats()) {
+      if (!b.chat(c.jid)) continue
+      for (const id of this.repo.copiloto.backfillMessageIds(c.jid, since)) {
+        const m = this.repo.getMessage(id)
+        if (!m || m.jid !== c.jid || m.kind === 'text' || this.repo.copiloto.mediaGet(id)) continue
+        this.ensureMedia(b, m)
+        if (this.repo.copiloto.mediaGet(id)) n++
+      }
+    }
+    this.repo.setSetting(K.mediaBackfillDone, '1')
+    if (n) this.repo.logEvent('copiloto_media', `anexos dos últimos 30 dias anotados: ${n}`)
+    return n
+  }
+
+  /** Uma falha da subida: espera crescente e, depois de `mediaMaxAttempts`, desiste (o evento já foi sem `media`). */
+  private mediaRetry(row: MediaRow, code: string, unsupported: boolean): void {
+    const now = this.deps.clock.now()
+    const attempts = row.attempts + 1
+    if (attempts >= COPILOTO_LIMITS.mediaMaxAttempts) {
+      this.repo.copiloto.mediaUpdate(row.msgId, { status: 'failed', attempts, lastStatus: code }, ['downloaded'])
+      this.diag('copiloto_media', `subida desistida status=${code} tentativas=${attempts}`)
+      void this.dropLocal(row)
+      return
+    }
+    let delay = this.backoff(attempts)
+    if (unsupported) {
+      // servidor sem o pedido novo (versão antiga do Copiloto): pausa todas as subidas, em espera crescente
+      this.mediaUnsupported++
+      delay = Math.min(COPILOTO_LIMITS.mediaUnsupportedMaxMs, COPILOTO_LIMITS.mediaUnsupportedPauseMs * 2 ** (this.mediaUnsupported - 1))
+      this.mediaPausedUntil = now + delay
+    }
+    this.repo.copiloto.mediaUpdate(row.msgId, { attempts, nextAt: now + delay, lastStatus: code }, ['downloaded'])
+    this.diag('copiloto_media', `subida status=${code} tentativa=${attempts} nova tentativa em ${Math.round(delay / 60_000)} min`)
+  }
+
+  /**
+   * `{action: "media_upload_url"}` e o PUT do arquivo no endereço assinado. `ok` → sobe; `exists` (mesmo sha256) → nada a
+   * subir. Depois, a mensagem volta à fila com `media` (mesmo id). Registro: só status e contagens; nunca o endereço, o
+   * caminho ou o nome do arquivo.
+   */
+  private async uploadMedia(url: string, code: string, row: MediaRow): Promise<void> {
+    let buf: Buffer
+    try {
+      if (!row.localPath) throw new Error('sem arquivo')
+      buf = await readFile(row.localPath)
+    } catch {
+      this.repo.copiloto.mediaUpdate(row.msgId, { status: 'unavailable', lastStatus: 'sem_arquivo', localPath: null }, ['downloaded'])
+      return
+    }
+    if (buf.length > ATTACHMENT_LIMITS.maxBytes) {
+      this.repo.copiloto.mediaUpdate(row.msgId, { status: 'too_large', size: buf.length }, ['downloaded'])
+      await this.dropLocal(row)
+      return
+    }
+    const sha256 = createHash('sha256').update(buf).digest('hex')
+    const mime = row.mime ?? 'application/octet-stream'
+    const body = JSON.stringify({ version: 1, action: 'media_upload_url', media: { message_id: messageEventId(row.jid, row.msgId), mime, size: buf.length, sha256 } })
+    const r = await this.post(url, code, body)
+    this.nextRequestAt = this.deps.clock.now() + COPILOTO_LIMITS.gapMs
+    if (r.kind === 'network') return this.mediaRetry(row, 'network', false)
+    if (r.status === 401) {
+      this.authFailed('anexos')
+      return
+    }
+    if (r.status === 413) {
+      this.repo.copiloto.mediaUpdate(row.msgId, { status: 'too_large', size: buf.length, lastStatus: '413' }, ['downloaded'])
+      await this.dropLocal(row)
+      return
+    }
+    if (r.status === 400 || r.status === 404) return this.mediaRetry(row, String(r.status), true)
+    if (r.status !== 200) return this.mediaRetry(row, String(r.status), false)
+    const b = r.body as { status?: unknown; path?: unknown; upload_url?: unknown } | null
+    const path = typeof b?.path === 'string' && isMediaPath(b.path) ? b.path : null
+    if (b?.status === 'exists' && path) return this.mediaUploaded(row, path, sha256, buf.length)
+    const put = b?.status === 'ok' && path && typeof b.upload_url === 'string' && isHttpsUrl(b.upload_url) ? b.upload_url : null
+    if (!put || !path) return this.mediaRetry(row, 'invalid', true)
+    this.mediaUnsupported = 0
+    const res = await this.put(put, mime, buf)
+    this.nextRequestAt = this.deps.clock.now() + COPILOTO_LIMITS.gapMs
+    // 409: o arquivo já estava lá (outra subida do mesmo sha256)
+    if (res !== null && ((res >= 200 && res < 300) || res === 409)) return this.mediaUploaded(row, path, sha256, buf.length)
+    this.mediaRetry(row, res === null ? 'put_network' : `put_${res}`, false)
+  }
+
+  private async put(target: string, mime: string, buf: Buffer): Promise<number | null> {
+    const fetchImpl = this.deps.fetchImpl ?? fetch
+    try {
+      const res = await fetchImpl(target, {
+        method: 'PUT',
+        headers: { 'Content-Type': mime },
+        body: new Uint8Array(buf),
+        redirect: 'error',
+        signal: AbortSignal.timeout(COPILOTO_LIMITS.mediaTimeoutMs)
+      })
+      try {
+        await res.arrayBuffer()
+      } catch {
+        // corpo da resposta não importa
+      }
+      return res.status
+    } catch {
+      return null
+    }
+  }
+
+  private async mediaUploaded(row: MediaRow, path: string, sha256: string, size: number): Promise<void> {
+    const now = this.deps.clock.now()
+    this.mediaPausedUntil = 0
+    this.mediaUnsupported = 0
+    if (!this.repo.copiloto.mediaUpdate(row.msgId, { status: 'uploaded', remotePath: path, sha256, size, uploadedAt: now, lastStatus: 'ok' }, ['downloaded'])) return
+    await this.dropLocal(row)
+    // o evento da mensagem volta à fila com `media` (mesmo id: o Copiloto atualiza)
+    this.repo.copiloto.addDirty([{ ref: `m:${row.msgId}`, jid: row.jid }])
+    this.diag('copiloto_media', `anexo enviado (${row.kind})`)
+  }
+
+  /** O arquivo local de imagem/vídeo/documento sai depois da subida; o do áudio fica (ouvir e transcrever). */
+  private async dropLocal(row: MediaRow): Promise<void> {
+    if (row.kind === 'audio' || !row.localPath) return
+    try {
+      await unlink(row.localPath)
+    } catch {
+      // já apagado
+    }
+    this.repo.copiloto.mediaUpdate(row.msgId, { localPath: null })
+  }
+
+  // --- anexo do avulso (v0.16.0, Adendo v3.0) ---
+
+  private followupMediaNextAt(): number {
+    try {
+      return this.repo.followups.mediaNextAt() ?? Infinity
+    } catch {
+      return Infinity
+    }
+  }
+
+  /**
+   * Baixa (HTTPS, uma requisição por vez) o anexo de um avulso que chegou: até 16 MB, do tipo declarado e aceito. Falha
+   * de vez (4xx, grande demais, tipo errado, ou 3 tentativas de rede/5xx) → o follow-up volta como "anexo_indisponivel".
+   * Até baixar, o item não sai (nem sozinho nem pelo cartão). `undefined` = nada agora. Registro: só status e contagens.
+   */
+  private async followupMediaStep(now: number, wait: number): Promise<number | undefined> {
+    const f = this.repo.followups.mediaDue(now)
+    if (!f || !f.media) return undefined
+    if (wait > 0) return wait
+    const r = await this.fetchAttachment(f.media.url, f.media.mime)
+    this.nextRequestAt = this.deps.clock.now() + COPILOTO_LIMITS.gapMs
+    if (r.ok) {
+      const dir = this.deps.mediaDir
+      let file: string | null = null
+      if (dir) {
+        try {
+          await mkdir(dir, { recursive: true })
+          file = join(dir, attachmentFileName('out', f.id, f.media.mime))
+          await writeFile(`${file}.tmp`, r.buf)
+          await rename(`${file}.tmp`, file)
+        } catch {
+          file = null
+        }
+      }
+      if (file && this.repo.followups.setMedia(f.id, { state: 'ready', path: file })) {
+        this.diag('copiloto_followups', `anexo do avulso baixado (${f.media.kind})`)
+        this.followupsChanged()
+        return COPILOTO_LIMITS.gapMs
+      }
+      this.failFollowupMedia(f.id, 'sem_pasta')
+      return COPILOTO_LIMITS.gapMs
+    }
+    const attempts = f.mediaAttempts + 1
+    if (r.permanent || attempts >= COPILOTO_LIMITS.outMediaMaxAttempts) this.failFollowupMedia(f.id, r.code)
+    else {
+      const delay = this.backoff(attempts)
+      this.repo.followups.setMedia(f.id, { attempts, nextAt: this.deps.clock.now() + delay })
+      this.diag('copiloto_followups', `anexo do avulso: status=${r.code} tentativa=${attempts}`)
+    }
+    return COPILOTO_LIMITS.gapMs
+  }
+
+  /**
+   * Os anexos de avulsos que já saíram (ou não vão mais sair) são apagados daqui (a cada atualização do roster, 6 h);
+   * só os com mais de 1 dia, para nunca pegar um download em andamento. Público para os testes.
+   */
+  async cleanupOutMedia(): Promise<number> {
+    const dir = this.deps.mediaDir
+    if (!dir) return 0
+    const keep = new Set<string>()
+    for (const st of ['waiting', 'sending'] as const) for (const f of this.repo.followups.listByStatus(st)) if (f.mediaPath) keep.add(f.mediaPath)
+    for (const sd of this.repo.sends.listByStatus('queued', 'typing', 'sending', 'unknown')) if (sd.media) keep.add(sd.media.path)
+    let n = 0
+    try {
+      for (const name of await readdir(dir)) {
+        if (!name.startsWith('out_')) continue
+        const file = join(dir, name)
+        if (keep.has(file)) continue
+        const info = await stat(file)
+        if (this.deps.clock.now() - info.mtimeMs < DAY) continue
+        await unlink(file)
+        n++
+      }
+    } catch {
+      // pasta ausente ou arquivo em uso: fica para a próxima
+    }
+    return n
+  }
+
+  private failFollowupMedia(id: string, code: string): void {
+    this.repo.followups.setMedia(id, { state: 'failed' })
+    this.diag('copiloto_followups', `anexo do avulso indisponível: ${code}`)
+    this.finishFollowup(id, 'failed', FOLLOWUP_REASON.attachment)
+  }
+
+  /** GET do anexo: https, sem redirecionar, até 16 MB (cabeçalho e corpo), tipo conferido. Nunca registra o endereço. */
+  private async fetchAttachment(url: string, mime: string): Promise<{ ok: true; buf: Buffer } | { ok: false; permanent: boolean; code: string }> {
+    const fetchImpl = this.deps.fetchImpl ?? fetch
+    if (!isHttpsUrl(url)) return { ok: false, permanent: true, code: 'endereco' }
+    let res: Response
+    try {
+      res = await fetchImpl(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(COPILOTO_LIMITS.mediaTimeoutMs) })
+    } catch {
+      return { ok: false, permanent: false, code: 'network' }
+    }
+    if (res.status === 429 || res.status >= 500) return { ok: false, permanent: false, code: String(res.status) }
+    if (res.status !== 200) return { ok: false, permanent: true, code: String(res.status) }
+    const len = Number(res.headers.get('content-length') ?? NaN)
+    if (Number.isFinite(len) && len > ATTACHMENT_LIMITS.maxBytes) return { ok: false, permanent: true, code: 'grande_demais' }
+    // o tipo que o Storage devolve, quando vem, precisa ser o declarado (ou genérico)
+    const got = baseMime(res.headers.get('content-type'))
+    if (got && got !== mime && got !== 'application/octet-stream') return { ok: false, permanent: true, code: 'tipo' }
+    const chunks: Uint8Array[] = []
+    let size = 0
+    try {
+      const reader = res.body?.getReader()
+      if (!reader) {
+        const all = new Uint8Array(await res.arrayBuffer())
+        if (all.length > ATTACHMENT_LIMITS.maxBytes) return { ok: false, permanent: true, code: 'grande_demais' }
+        chunks.push(all)
+        size = all.length
+      } else {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          size += value.length
+          if (size > ATTACHMENT_LIMITS.maxBytes) {
+            await reader.cancel().catch(() => {})
+            return { ok: false, permanent: true, code: 'grande_demais' }
+          }
+          chunks.push(value)
+        }
+      }
+    } catch {
+      return { ok: false, permanent: false, code: 'network' }
+    }
+    if (size === 0) return { ok: false, permanent: true, code: 'vazio' }
+    return { ok: true, buf: Buffer.concat(chunks) }
   }
 
   // --- envio ---
@@ -1443,7 +1883,7 @@ export class CopilotoSync {
       roster: roster ?? new Set<string>(),
       team: this.teamSet(),
       // v0.12.0: só os grupos que vão ao Copiloto (de mentorado e não excluídos à mão)
-      groupAllowed: (jid: string) => !!gb && gb.chat(jid) !== null
+      groupAllowed: (jid: string) => !!gb && gb.chat(jid) !== null && !gb.isCollective(jid)
     }
     for (const s of parsed.items) {
       if (this.searchOut.has(s.id) || this.searchAnswered.has(s.id)) continue
@@ -1528,7 +1968,8 @@ export class CopilotoSync {
     const excluded = this.excludedGroups()
     return this.repo
       .listContacts({ includeHidden: true })
-      .filter((c) => !c.isGroup || (!excluded.has(c.jid) && (!b || b.chat(c.jid) !== null)))
+      // v0.16.0: grupo coletivo nunca é alvo de follow-up (não é grupo de mentorado)
+      .filter((c) => !c.isGroup || (!excluded.has(c.jid) && (!b || (b.chat(c.jid) !== null && !b.isCollective(c.jid)))))
       .map((c) => ({ jid: c.jid, isGroup: c.isGroup, lastTs: c.lastTs }))
   }
 
@@ -1537,6 +1978,7 @@ export class CopilotoSync {
     const r = await this.post(url, code, PENDING_REQUEST)
     const now = this.deps.clock.now()
     this.nextRequestAt = now + COPILOTO_LIMITS.gapMs
+    this.lastFollowupPollAt = now
     if (r.kind === 'http' && r.status === 401) {
       this.authFailed('follow-ups')
       return
@@ -1551,7 +1993,8 @@ export class CopilotoSync {
       return
     }
     this.followupFailures = 0
-    this.followupPollAt = now + (this.followupTestOn() ? TEST_POLL_MS : FOLLOWUP_LIMITS.pollEveryMs)
+    // v0.16.0: a cada 30 s (o modo de teste, que pedia 60 s, já fica dentro disso)
+    this.followupPollAt = now + (this.followupTestOn() ? Math.min(TEST_POLL_MS, FOLLOWUP_LIMITS.pollEveryMs) : FOLLOWUP_LIMITS.pollEveryMs)
     this.storePending(parsed)
   }
 
@@ -1694,6 +2137,12 @@ export class CopilotoSync {
    */
   private storeFollowup(f: PendingFollowup, jid: string | null): boolean {
     if (!jid) return this.repo.followups.insert(f, null, 'failed', { reason: FOLLOWUP_REASON.notFound })
+    // v0.16.0 (Adendo v3.0): anexo fora do contrato (tipo não aceito, endereço inválido): volta como "anexo_indisponivel"
+    if (f.mediaInvalid) {
+      if (!this.repo.followups.insert({ ...f, media: null }, jid, 'waiting')) return false
+      this.finishFollowup(f.id, 'failed', FOLLOWUP_REASON.attachment)
+      return true
+    }
     const sends = this.repo.followups.sendIdsOf(f.id, jid).map((id) => this.repo.sends.get(id)!)
     const done = sends.find((s) => s.status === 'sent' || s.status === 'unknown' || SEND_ACTIVE.has(s.status))
     if (!this.repo.followups.insert(f, jid, done ? 'sending' : 'waiting')) return false
@@ -1730,6 +2179,11 @@ export class CopilotoSync {
       }
       if (sends.some((s) => s.status === 'unknown' || SEND_ACTIVE.has(s.status))) continue
       const last = sends[0]
+      // v0.16.0: o arquivo do anexo sumiu antes de enviar: volta ao Copiloto como "anexo_indisponivel"
+      if (last?.error === FOLLOWUP_REASON.attachment) {
+        if (this.repo.followups.transition(f.id, ['sending'], 'failed', { sendId: null, reason: FOLLOWUP_REASON.attachment, report: true })) changed = true
+        continue
+      }
       if (this.repo.followups.transition(f.id, ['sending'], 'waiting', { sendId: null, sendError: last?.error ?? 'não chegou a enviar' })) changed = true
     }
     if (changed) {

@@ -443,7 +443,7 @@ enviadas ao Copiloto** mostra até onde o Copiloto já tem. Há dois jeitos de t
 
 ### Mensagens do Copiloto (versão 0.7.0)
 
-Com o Copiloto da Saga ligado, a equipe pode escrever no Copiloto uma mensagem para um mentorado (ou um grupo). O SagaZap busca essas mensagens a cada 5 minutos:
+Com o Copiloto da Saga ligado, a equipe pode escrever no Copiloto uma mensagem para um mentorado (ou um grupo). O SagaZap busca essas mensagens a cada 30 segundos (versão 0.16.0; antes, a cada 5 minutos):
 
 - Na lista de conversas aparece **📨** na conversa e o filtro **Do Copiloto** com quantas estão esperando você.
 - Abra a conversa: no alto da coluna das sugestões fica o aviso **Mensagem do Copiloto**, com quem escreveu e quando.
@@ -545,6 +545,14 @@ A equipe pode definir no Copiloto **quando** cada campanha sai: em quais dias da
 - Se você disser **Sim** para enviar automaticamente as que já esperavam, elas também são espalhadas assim, alguns por dia (nunca todas de uma vez).
 - Se a equipe mudar a janela, as campanhas que ainda não saíram passam a seguir a nova. Sem janela definida, vale o de sempre (08:00–20:00).
 
+#### Tempo real, anexos e grupos coletivos (versão 0.16.0)
+
+- **Mais rápido:** cada mensagem nova (e cada áudio que acabou de ser transcrito) chega ao Copiloto em poucos segundos. As respostas que você escreve na caixa de entrada do Copiloto são buscadas a cada 30 segundos. O ritmo continua seguro: uma conversa com o Copiloto por vez, com pelo menos 2 segundos entre elas. Isso não toca no WhatsApp.
+- **Anexos que chegam:** fotos, vídeos e documentos de até 16 MB e os arquivos de áudio (além da transcrição) das conversas dos mentorados e dos grupos coletivos, dos últimos 30 dias, vão ao Copiloto. O SagaZap baixa cada arquivo do WhatsApp devagar (no máximo 120 por hora e 1500 por dia), só com o WhatsApp conectado e com espaço em disco, e apaga a cópia da foto/vídeo/documento depois que o Copiloto confirma (os áudios ficam, para você ouvir). Figurinhas não vão. Arquivo que já expirou no WhatsApp fica como "tem anexo", sem o arquivo. Fotos e documentos recebidos antes desta versão não têm como ser baixados de novo e também ficam só como "tem anexo".
+- **Anexos que o Copiloto manda enviar:** a mensagem do Copiloto pode vir com uma foto, um vídeo, um documento ou um áudio (de voz). O SagaZap baixa o arquivo assim que a mensagem chega; o cartão e a confirmação mostram **📎 Anexo: documento: contrato.pdf**. O texto vira a legenda (no áudio não há legenda: vai só o áudio). Todas as travas de sempre continuam (horário, 30 dias, ritmo, nunca duas vezes, freio). Se o arquivo não puder ser baixado (expirou, passa de 16 MB ou é de um tipo não aceito), a equipe vê "anexo indisponível" no Copiloto e nada é enviado.
+- **Grupos coletivos:** os grupos escolhidos em **Configurações › Copiloto da Saga › Grupos da mentoria** (Comunidade, Avisos, SOS Tráfego…) passam a mandar as mensagens (as novas e as dos últimos 30 dias) ao Copiloto, que liga cada uma ao mentorado pelo número de quem mandou. De quem não é mentorado nem da equipe vai só o nome do WhatsApp, nunca o número. Desses grupos não vão alertas, "Para responder" nem resumos. **Não enviar este grupo ao Copiloto** continua valendo para eles.
+- Em **Configurações › Copiloto da Saga** aparecem as linhas **Anexos: X enviados hoje, Y na fila** e **Grupos coletivos: N mensagens enviadas**.
+
 ## 5. O que significa a faixa de cima
 
 A faixa no topo mostra como o SagaZap está.
@@ -603,7 +611,7 @@ Se o aviso não aparecer mesmo com uma versão nova publicada, clique em **Confi
 - Suas conversas, áudios e configurações ficam **neste computador** (pasta de dados do SagaZap no seu usuário do Windows). Não existe servidor do SagaZap.
 - A chave de acesso é guardada com a criptografia do Windows.
 - Só saem do computador: o **texto das conversas** e os **áudios**, enviados para a IA que você escolheu (Groq e, se configurado, Claude ou OpenAI, e as reservas gratuitas Gemini e Mistral quando a principal está no limite) para transcrever e gerar sugestões, e, se você importou uma **base de conhecimento**, o resumo das regras e os trechos usados em cada sugestão.
-- Com o **Copiloto da Saga** ligado (vem desligado), as conversas dos mentorados cadastrados lá também vão para o Copiloto (veja "Copiloto da Saga").
+- Com o **Copiloto da Saga** ligado (vem desligado), as conversas dos mentorados cadastrados lá também vão para o Copiloto (veja "Copiloto da Saga") — desde a versão 0.16.0, com os anexos (até 16 MB) e as mensagens dos grupos coletivos escolhidos em "Grupos da mentoria".
 - O SagaZap lê conversas individuais e grupos. Ele só escreve no WhatsApp quando você confirma um envio (ou, com o envio automático do Copiloto ligado, quando sai uma mensagem do Copiloto marcada como automática) (a mensagem, o "digitando…" e marcar como lida aquela conversa) e nunca muda nada nos grupos. Status, canais e listas de transmissão são ignorados.
 
 ## 8. Desinstalar

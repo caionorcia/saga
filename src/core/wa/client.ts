@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import QRCode from 'qrcode'
 import makeWASocket, {
@@ -18,7 +19,7 @@ import type { Clock } from '../clock'
 import { NAME_RANK, type LidPnSource, type Repo } from '../db/repo'
 import type { SendRow } from '../db/sendRepo'
 import { ONE_GB, hasFreeSpace } from '../disk'
-import { audioFileId, isPermanentMediaError } from '../media'
+import { ATTACHMENT_LIMITS, attachmentFileName, attachmentInfo, audioFileId, isPermanentMediaError } from '../media'
 import { recentSince } from '../recent'
 import type { RateLimiter } from '../queue/limiter'
 import { DeferJobError, type JobQueue } from '../queue/queue'
@@ -253,6 +254,21 @@ const defaultFetchWaVersion: WaVersionFetcher = () =>
 const defaultSocketFactory: SocketFactory = (config) => makeWASocket(config) as unknown as WaSocket
 const defaultDownload: DownloadFn = (msg, type, options) => downloadMediaMessage(msg, type, options)
 
+/** v0.16.0: o motivo gravado quando o anexo de um envio sumiu do disco (o follow-up volta como "anexo_indisponivel"). */
+export const ATTACHMENT_UNAVAILABLE = 'anexo_indisponivel'
+
+/**
+ * v0.16.0 (Adendo v3.0): o conteúdo do `sendMessage` com anexo: imagem e vídeo com legenda, documento com nome e legenda,
+ * áudio (de voz com `ptt`) sem legenda (o WhatsApp não tem). Legenda vazia não vai.
+ */
+export function mediaContent(m: Pick<SendRow, 'media'>['media'] & object, buf: Buffer, text: string): Record<string, unknown> {
+  const caption = text.trim() ? text : undefined
+  if (m.kind === 'image') return { image: buf, mimetype: m.mime, ...(caption ? { caption } : {}) }
+  if (m.kind === 'video') return { video: buf, mimetype: m.mime, ...(caption ? { caption } : {}) }
+  if (m.kind === 'audio') return { audio: buf, mimetype: m.ptt && m.mime === 'audio/ogg' ? 'audio/ogg; codecs=opus' : m.mime, ptt: m.ptt }
+  return { document: buf, mimetype: m.mime, fileName: m.fileName ?? 'arquivo', ...(caption ? { caption } : {}) }
+}
+
 function statusOf(e: unknown): number | undefined {
   const x = e as { output?: { statusCode?: number }; status?: number; statusCode?: number } | null
   return x?.output?.statusCode ?? x?.status ?? x?.statusCode
@@ -374,6 +390,8 @@ export class WhatsAppClient extends EventEmitter {
       // banco sem os pares: aprende de novo
     }
     deps.queue.register('download_audio', (p, signal) => this.downloadAudio(p, signal))
+    // v0.16.0 (Adendo v3.0): anexos que vão ao Copiloto (limitador próprio; pausa junto com os áudios)
+    deps.queue.register('download_media', (p, signal) => this.downloadAttachment(p, signal))
     deps.queue.register('fetch_profile', (p) => this.fetchProfile(p))
     // um envio ainda em andamento (mesmo depois do prazo do job) segura o próximo: nunca dois ao mesmo tempo
     deps.queue.register('send_message', (p, signal) => this.executeSend(p, signal), { ready: () => this.inFlight.size === 0 })
@@ -382,6 +400,7 @@ export class WhatsAppClient extends EventEmitter {
     this.rng = deps.rng ?? Math.random
     // downloads, consultas e envios ao WhatsApp só com a conexão aberta
     deps.queue.pauseType('download_audio')
+    deps.queue.pauseType('download_media')
     deps.queue.pauseType('fetch_profile')
     deps.queue.pauseType('send_message')
   }
@@ -429,6 +448,7 @@ export class WhatsAppClient extends EventEmitter {
     this.clearDiskTimer()
     this.dropSocket()
     this.deps.queue.pauseType('download_audio')
+    this.deps.queue.pauseType('download_media')
     this.deps.queue.pauseType('fetch_profile')
     this.deps.queue.pauseType('send_message')
     await this.whenIdle()
@@ -492,6 +512,7 @@ export class WhatsAppClient extends EventEmitter {
     if (s !== 'open') {
       this.openedAt = null
       this.deps.queue.pauseType('download_audio')
+      this.deps.queue.pauseType('download_media')
       this.deps.queue.pauseType('fetch_profile')
       this.deps.queue.pauseType('send_message')
       this.clearDiskTimer()
@@ -527,7 +548,10 @@ export class WhatsAppClient extends EventEmitter {
 
   /** Marca o disco como cheio/com espaço; pausa os downloads se cheio; registra e avisa só na mudança. */
   private setDiskLow(low: boolean): void {
-    if (low) this.deps.queue.pauseType('download_audio')
+    if (low) {
+      this.deps.queue.pauseType('download_audio')
+    this.deps.queue.pauseType('download_media')
+    }
     if (low === this.diskLow) return
     this.diskLow = low
     if (low) this.deps.repo.logEvent('disk_low', `menos de 1 GB livre em ${this.deps.mediaDir}`)
@@ -543,7 +567,10 @@ export class WhatsAppClient extends EventEmitter {
     // parou ou trocou de socket enquanto media: a medição é velha
     if (gen !== this.gen || !this.running) return
     this.setDiskLow(!free)
-    if (free && this.status === 'open') this.deps.queue.resumeType('download_audio')
+    if (free && this.status === 'open') {
+      this.deps.queue.resumeType('download_audio')
+      this.deps.queue.resumeType('download_media')
+    }
     this.armDiskTimer()
   }
 
@@ -1396,6 +1423,68 @@ export class WhatsAppClient extends EventEmitter {
   }
 
   /**
+   * v0.16.0 (Adendo v3.0): baixa o anexo de uma mensagem que vai ao Copiloto (imagem, vídeo, documento ou o arquivo do
+   * áudio), pela fila do WhatsApp, com limitador próprio. Sem pedir ao celular de ninguém para reenviar; mídia expirada,
+   * sem chave ou que não descriptografa: "indisponível" (como os áudios da v0.12.3). Acima de 16 MB: "grande demais".
+   * O áudio vai para o mesmo arquivo da transcrição (`<id>.ogg`), que fica para ouvir. Registro: só o tipo e contagens.
+   */
+  private async downloadAttachment(payload: { id?: unknown }, signal?: AbortSignal): Promise<void> {
+    const { repo, mediaDir } = this.deps
+    const id = typeof payload?.id === 'string' ? payload.id : null
+    if (!id) return
+    const row = repo.copiloto.mediaGet(id)
+    if (!row || row.status !== 'queued') return
+    if (!(await this.hasFreeSpace(mediaDir, ONE_GB))) {
+      this.setDiskLow(true)
+      throw new DeferJobError('espaço em disco abaixo de 1 GB')
+    }
+    const msgRow = repo.getMessage(id)
+    const unavailable = (why: string) => {
+      repo.copiloto.mediaUpdate(id, { status: 'unavailable', lastStatus: why }, ['queued'])
+      this.diag('media_unavailable', `${row.kind}: ${why}`)
+    }
+    if (!msgRow) return unavailable('sem_mensagem')
+    // o áudio já baixado para a transcrição serve
+    if (row.kind === 'audio' && msgRow.audioPath && existsSync(msgRow.audioPath)) {
+      const buf = await readFile(msgRow.audioPath)
+      repo.copiloto.mediaUpdate(id, { status: 'downloaded', localPath: msgRow.audioPath, size: buf.length, sha256: createHash('sha256').update(buf).digest('hex'), nextAt: 0 }, ['queued'])
+      return
+    }
+    const info = attachmentInfo(msgRow.mediaKeyJson)
+    if (!info) return unavailable('sem_chave')
+    if (info.size !== null && info.size > ATTACHMENT_LIMITS.maxBytes) {
+      repo.copiloto.mediaUpdate(id, { status: 'too_large', size: info.size }, ['queued'])
+      return
+    }
+    let msg: WAMessage
+    try {
+      msg = JSON.parse(msgRow.mediaKeyJson ?? '', BufferJSON.reviver)
+    } catch {
+      return unavailable('sem_chave')
+    }
+    let buf: Buffer
+    try {
+      buf = await this.download(msg, 'buffer', signal ? { options: { signal } } : {})
+    } catch (e) {
+      if (isPermanentMediaError(e)) return unavailable(`download${statusOf(e) !== undefined ? ` ${statusOf(e)}` : ''}`)
+      throw e
+    }
+    signal?.throwIfAborted()
+    if (buf.length > ATTACHMENT_LIMITS.maxBytes) {
+      repo.copiloto.mediaUpdate(id, { status: 'too_large', size: buf.length }, ['queued'])
+      return
+    }
+    await mkdir(mediaDir, { recursive: true })
+    const file = row.kind === 'audio' ? join(mediaDir, `${audioFileId(id)}.ogg`) : join(mediaDir, attachmentFileName('in', id, info.mime))
+    await writeFile(`${file}.tmp`, buf)
+    await rename(`${file}.tmp`, file)
+    if (row.kind === 'audio' && !msgRow.audioPath) repo.setAudioPath(id, file)
+    const sha256 = createHash('sha256').update(buf).digest('hex')
+    if (!repo.copiloto.mediaUpdate(id, { status: 'downloaded', localPath: file, size: buf.length, mime: info.mime, sha256, nextAt: 0 }, ['queued'])) return
+    this.diag('media_downloaded', row.kind)
+  }
+
+  /**
    * `{ kind: 'group_subjects' }`: os nomes dos grupos, numa única consulta só de leitura
    * (`groupFetchAllParticipating`, uma IQ). Sem conexão aberta, adia sem gastar tentativa.
    *
@@ -1834,6 +1923,18 @@ export class WhatsAppClient extends EventEmitter {
     const quoteRow = s.quotedId && s.kind !== 'avulsa' ? repo.getMessage(s.quotedId) : null
     const quote = quoteRow && quoteRow.jid === s.jid && !quoteRow.fromMe ? quoteRow : null
     const keys = opts.markRead ? unreadKeys(messages) : []
+    // v0.16.0 (Adendo v3.0): o anexo (baixado do Copiloto) é lido antes do "digitando…": sem o arquivo, não sai
+    let content: Record<string, unknown> = { text: s.text }
+    if (s.media) {
+      let buf: Buffer
+      try {
+        buf = await readFile(s.media.path)
+      } catch {
+        return fail(['queued'], ATTACHMENT_UNAVAILABLE)
+      }
+      if (buf.length === 0 || buf.length > ATTACHMENT_LIMITS.maxBytes) return fail(['queued'], ATTACHMENT_UNAVAILABLE)
+      content = mediaContent(s.media, buf, s.text)
+    }
     if (!repo.sends.transition(s.id, s.attempt, ['queued'], 'typing', { startedAt: clock.now() })) return
     this.diag('send_typing', tag)
     this.emitSend(s.jid)
@@ -1888,7 +1989,7 @@ export class WhatsAppClient extends EventEmitter {
       ;(stall as { unref?: () => void }).unref?.()
       let res: Awaited<ReturnType<NonNullable<WaSocket['sendMessage']>>>
       try {
-        res = await sock.sendMessage(s.address, { text: s.text }, quote ? { quoted: quotedMessage(quote), messageId: msgId } : { messageId: msgId })
+        res = await sock.sendMessage(s.address, content as { text: string }, quote ? { quoted: quotedMessage(quote), messageId: msgId } : { messageId: msgId })
       } catch (e) {
         const sig = waSendSignal(e)
         if (sig) this.sendSignal(sig, 'envio')

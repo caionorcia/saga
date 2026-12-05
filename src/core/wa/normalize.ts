@@ -74,7 +74,7 @@ export function toMs(ts: unknown): number | null {
 }
 
 /** Desembrulha mensagens efêmeras, de visualização única e documento com legenda. */
-function unwrap(content: WAMessageContent | null | undefined): WAMessageContent | null {
+export function unwrap(content: WAMessageContent | null | undefined): WAMessageContent | null {
   let c = content ?? null
   for (let i = 0; i < 5 && c; i++) {
     const inner =
@@ -208,22 +208,29 @@ function body(c: WAMessageContent): Body | null {
     const sec = Number(c.audioMessage.seconds)
     return { kind: 'audio', text: null, durationSec: Number.isFinite(sec) ? sec : null, serialize: true }
   }
-  const other = (label: string, caption?: string | null): Body => ({
+  // v0.16.0 (Adendo v3.0): imagem, vídeo e documento também guardam a chave da mídia (o anexo pode ir ao Copiloto)
+  const other = (label: string, caption?: string | null, serialize = false): Body => ({
     kind: 'other',
     text: nonEmpty(caption) ?? label,
     durationSec: null,
-    serialize: false
+    serialize
   })
-  if (c.imageMessage) return other('[imagem]', c.imageMessage.caption)
-  if (c.videoMessage) return other('[vídeo]', c.videoMessage.caption)
+  if (c.imageMessage) return other('[imagem]', c.imageMessage.caption, true)
+  if (c.videoMessage) return other('[vídeo]', c.videoMessage.caption, true)
   if (c.documentMessage) {
     const name = c.documentMessage.fileName || c.documentMessage.title || 'sem nome'
-    return other(`[documento: ${name}]`, c.documentMessage.caption)
+    return other(`[documento: ${name}]`, c.documentMessage.caption, true)
   }
   if (c.stickerMessage) return other('[figurinha]')
   if (c.locationMessage || c.liveLocationMessage) return other('[localização]')
   if (c.contactMessage || c.contactsArrayMessage) return other('[contato]')
   return null
+}
+
+/** v0.16.0: a miniatura embutida (alguns KB por imagem) não serve para baixar a mídia: fica de fora do banco. */
+function mediaReplacer(this: unknown, k: string, v: unknown): unknown {
+  if (k === 'jpegThumbnail' || k === 'thumbnailDirectPath' || k === 'thumbnailSha256' || k === 'thumbnailEncSha256') return undefined
+  return (BufferJSON.replacer as (k: string, v: unknown) => unknown)(k, v)
 }
 
 /**
@@ -266,7 +273,7 @@ export function normalize(msg: WAMessage, opts: NormalizeOptions = {}): Normaliz
     text: b.text,
     // só o necessário para o downloadMediaMessage (chave + conteúdo + horário)
     mediaKeyJson: b.serialize
-      ? JSON.stringify({ key, message: msg.message, messageTimestamp: msg.messageTimestamp }, BufferJSON.replacer)
+      ? JSON.stringify({ key, message: msg.message, messageTimestamp: msg.messageTimestamp }, mediaReplacer)
       : null,
     durationSec: b.durationSec,
     // v0.4.0: a chave original da mensagem do contato (citar nos grupos, marcar como lida ao responder)

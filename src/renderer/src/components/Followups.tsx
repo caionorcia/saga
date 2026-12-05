@@ -17,7 +17,7 @@ import {
   type ConvoView,
   type FollowupView
 } from '../../../shared/copiloto'
-import { AvulsaComposer, type DraftStore } from './Suggestions'
+import { AttachmentLine, AvulsaComposer, type DraftStore } from './Suggestions'
 
 /** O `window.saga` pode não ter os follow-ups (testes com uma API parcial): sem eles, nada aparece. */
 const api = () => window.saga as Partial<SagaApi> | undefined
@@ -189,6 +189,7 @@ function AutoFollowupLine({ followup: f }: { followup: FollowupView & { auto: No
     <div className="fu-auto small" role="status" aria-label="Follow-up do Copiloto" title={`${followupByline(f)}: ${f.text}`}>
       <span>
         📨 Follow-up do Copiloto: <strong>{autoStatusText(f.auto)}</strong>
+        {f.media && <span className="muted"> · 📎 {f.media.kind === 'image' ? 'imagem' : f.media.kind === 'video' ? 'vídeo' : f.media.kind === 'audio' ? 'áudio' : 'documento'}</span>}
       </span>
       {f.auto.canCancel && (
         <button type="button" className="btn btn-small" disabled={busy} onClick={() => void cancel()}>
@@ -275,7 +276,8 @@ function ManualFollowupCard({ followup: f, drafts, sends, onQueued }: { followup
         <span className="sug-label">📨 Mensagem do Copiloto</span>
       </div>
       <p className="muted small fu-byline">{followupByline(f)}</p>
-      <p className="fu-text">{f.text}</p>
+      {f.text && <p className="fu-text">{f.text}</p>}
+      {f.media && <AttachmentLine media={f.media} />}
       {f.sendError && <p className="small fu-result fu-bad">O envio anterior não saiu ({f.sendError}). Pode abrir e enviar de novo.</p>}
       {error && (
         <p className="field-error" role="alert">

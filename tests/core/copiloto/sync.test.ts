@@ -317,10 +317,10 @@ describe('Copiloto: envio por código de resposta', () => {
     replies = [{ status: 429 }, { status: 503 }, 'network', { status: 500 }, { status: 500 }, { status: 500 }, { status: 500 }]
     const waits: number[] = []
     for (let i = 0; i < 7; i++) {
-      // v0.9.0: a consulta das pesquisas pode tomar a vez (no máximo uma) antes do lote
+      // v0.9.0: a consulta das pesquisas pode tomar a vez antes do lote; v0.16.0: e a busca de follow-ups atrasada
       const sentBefore = eventCalls().length
       await sync.tick()
-      if (eventCalls().length === sentBefore) {
+      for (let k = 0; k < 2 && eventCalls().length === sentBefore; k++) {
         advance(COPILOTO_LIMITS.gapMs)
         await sync.tick()
       }
@@ -337,7 +337,8 @@ describe('Copiloto: envio por código de resposta', () => {
     expect(waits).toEqual([1, 2, 4, 8, 16, 30, 30].map((m) => m * MIN))
     expect(sync.status().lastError).toMatch(/Copiloto/)
     await sync.tick()
-    if (outbox().pendingCount() > 0) {
+    // v0.16.0: as buscas atrasadas (follow-ups, pesquisas) podem tomar a vez antes do lote
+    for (let k = 0; k < 3 && outbox().pendingCount() > 0; k++) {
       advance(COPILOTO_LIMITS.gapMs)
       await sync.tick()
     }

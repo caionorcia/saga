@@ -33,6 +33,27 @@ export interface SendRow {
   sentAt: number | null
   waMsgId: string | null
   error: string | null
+  /** v0.16.0 (Adendo v3.0): o anexo (arquivo local já baixado) que vai junto; null = só texto */
+  media: SendMedia | null
+}
+
+/** v0.16.0: o anexo de um envio (o arquivo baixado do Copiloto; o texto do envio é a legenda). */
+export interface SendMedia {
+  path: string
+  mime: string
+  kind: 'image' | 'audio' | 'video' | 'document'
+  fileName: string | null
+  ptt: boolean
+}
+
+function sendMedia(raw: unknown): SendMedia | null {
+  if (typeof raw !== 'string' || !raw) return null
+  try {
+    const v = JSON.parse(raw) as SendMedia
+    return v && typeof v.path === 'string' && typeof v.mime === 'string' && typeof v.kind === 'string' ? v : null
+  } catch {
+    return null
+  }
 }
 
 function ids(raw: unknown): string[] {
@@ -63,7 +84,8 @@ function toSend(r: Row): SendRow {
     startedAt: r.started_at ?? null,
     sentAt: r.sent_at ?? null,
     waMsgId: r.wa_msg_id ?? null,
-    error: r.error ?? null
+    error: r.error ?? null,
+    media: sendMedia(r.media_json)
   }
 }
 
@@ -144,6 +166,8 @@ export class SendRepo {
     forced?: boolean
     /** v0.8.0: envio automático de um follow-up do Copiloto (só avulsa, nunca forçado) */
     auto?: boolean
+    /** v0.16.0: o anexo (só avulsa) */
+    media?: SendMedia | null
   }): {
     send: SendRow
     created: boolean
@@ -154,12 +178,14 @@ export class SendRepo {
     const forced = a.forced ? 1 : 0
     if (a.auto && (kind !== 'avulsa' || forced)) throw new Error('envio: o automático é só mensagem avulsa e nunca forçado')
     const auto = a.auto ? 1 : 0
+    if (a.media && kind !== 'avulsa') throw new Error('envio: anexo só na mensagem avulsa')
+    const media = a.media ? JSON.stringify(a.media) : null
     const now = this.clock.now()
     const cur = this.byIdemKey(a.idemKey)
     if (!cur) {
       const res = this.db
-        .prepare(`INSERT INTO sends(idem_key, kind, reply_id, jid, text, address, quoted_id, forced, auto, status, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`)
-        .run(a.idemKey, kind, a.replyId, a.jid, a.text, a.address, quotedId, forced, auto, now)
+        .prepare(`INSERT INTO sends(idem_key, kind, reply_id, jid, text, address, quoted_id, forced, auto, status, queued_at, media_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`)
+        .run(a.idemKey, kind, a.replyId, a.jid, a.text, a.address, quotedId, forced, auto, now, media)
       return { send: this.get(Number(res.lastInsertRowid))!, created: true }
     }
     if (cur.jid !== a.jid || cur.kind !== kind || cur.replyId !== a.replyId) throw new SendConflictError()
@@ -169,10 +195,10 @@ export class SendRepo {
     this.db
       .prepare(
         `UPDATE sends SET status = 'queued', attempt = attempt + 1, queued_at = ?, started_at = NULL, sent_at = NULL, wa_msg_id = NULL,
-           error = NULL, address = ?, quoted_id = ?, forced = ?, auto = ?
+           error = NULL, address = ?, quoted_id = ?, forced = ?, auto = ?, media_json = ?
          WHERE id = ? AND attempt = ?`
       )
-      .run(now, a.address, quotedId, forced, auto, cur.id, cur.attempt)
+      .run(now, a.address, quotedId, forced, auto, media, cur.id, cur.attempt)
     return { send: this.get(cur.id)!, created: true }
   }
 

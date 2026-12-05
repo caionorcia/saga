@@ -28,6 +28,22 @@ export interface Chat {
   kind: 'individual' | 'group'
   name: string | null
   phones: string[]
+  /**
+   * v0.16.0 (Adendo v3.0): grupo coletivo escolhido em "Grupos da mentoria" (a chave da marca, ex.: `comunidade_saga`).
+   * `phones` vem vazio; o Copiloto liga cada mensagem ao mentorado pelo remetente. Sem reply_state, alertas nem resumos.
+   */
+  collective?: string
+}
+
+/** v0.16.0 (Adendo v3.0): o anexo que o Copiloto já tem (subido ao Storage dele). */
+export interface MessageMedia {
+  path: string
+  mime: string
+  size: number
+  kind: 'image' | 'audio' | 'video' | 'document' | 'sticker'
+  file_name: string | null
+  duration_sec: number | null
+  caption: string | null
 }
 
 export interface MessageEvent {
@@ -43,6 +59,8 @@ export interface MessageEvent {
   transcription_status: 'done' | 'failed' | 'unavailable' | 'pending' | null
   has_media: boolean
   sent_via_sagazap: boolean
+  /** v0.16.0: só depois de o arquivo subir ao Copiloto (o mesmo id é reenviado com ele) */
+  media?: MessageMedia
 }
 
 export interface AlertEvent {
@@ -127,6 +145,11 @@ export interface BuilderDeps {
    * evento `message`, por nenhum caminho (captura, carga, reenvio, renome de grupo, transcrição nova).
    */
   minTs?: number
+  /**
+   * v0.16.0 (Adendo v3.0): os grupos coletivos (JID → chave da marca em "Grupos da mentoria", com o grupo de avisos da
+   * comunidade). Vão sem exigir mentorado; a exclusão à mão continua valendo.
+   */
+  collective?: ReadonlyMap<string, string>
 }
 
 /**
@@ -199,10 +222,18 @@ export class EventBuilder {
     return [...phones].sort()
   }
 
+  /** v0.16.0: a conversa é um grupo coletivo (vai como `chat.collective`)? */
+  isCollective(jid: string): boolean {
+    return !!this.chat(jid)?.collective
+  }
+
   private computeChat(jid: string): Chat | null {
     if (this.deps.excluded?.has(jid)) return null
     const c = this.deps.repo.copiloto.chat(jid)
     if (!c) return null
+    // v0.16.0 (Adendo v3.0): grupo coletivo: sem exigir mentorado nem a regra "só da equipe"; telefones vazios
+    const slot = c.isGroup ? this.deps.collective?.get(jid) : undefined
+    if (slot) return { key: chatKey(jid), kind: 'group', name: c.name, phones: [], collective: slot }
     if (c.isGroup) {
       const phones = this.groupPhones(jid)
       if (phones.length === 0) return null
@@ -224,7 +255,8 @@ export class EventBuilder {
    * dias manda a mensagem mais recente guardada (de quando for). Só essa; o resto mais antigo fica só aqui.
    */
   private latestOfIdleGroup(m: MessageRow): boolean {
-    if (!m.jid.endsWith('@g.us')) return false
+    // v0.16.0: grupo coletivo: só os últimos 30 dias e as novas
+    if (!m.jid.endsWith('@g.us') || this.deps.collective?.has(m.jid)) return false
     const latest = this.deps.repo.copiloto.latestMessageId(m.jid)
     return latest === m.id
   }
@@ -264,7 +296,21 @@ export class EventBuilder {
       has_media: m.kind !== 'text' && !NOT_MEDIA.has(m.text ?? ''),
       sent_via_sagazap: m.fromMe && repo.copiloto.sentViaApp(m.jid, m.id)
     }
+    const media = event.has_media ? this.media(m.id) : null
+    if (media) event.media = media
     return { id, jid: m.jid, event }
+  }
+
+  /** v0.16.0: o anexo já subido ao Copiloto desta mensagem, ou null. */
+  private media(msgId: string): MessageMedia | null {
+    let r: ReturnType<Repo['copiloto']['mediaGet']>
+    try {
+      r = this.deps.repo.copiloto.mediaGet(msgId)
+    } catch {
+      return null
+    }
+    if (!r || r.status !== 'uploaded' || !r.remotePath || !r.mime || r.size === null) return null
+    return { path: r.remotePath, mime: r.mime, size: r.size, kind: r.kind, file_name: r.fileName, duration_sec: r.durationSec, caption: r.caption }
   }
 
   /** Um envio direto confirmado: a mensagem do mentor (a da conversa, se o eco já chegou; senão a do envio). */
@@ -298,7 +344,8 @@ export class EventBuilder {
     const a = this.deps.repo.copiloto.getAlert(alertId)
     if (!a) return null
     const chat = this.chat(a.jid)
-    if (!chat) return null
+    // v0.16.0: grupo coletivo nunca manda alerta, "Para responder" nem resumo
+    if (!chat || chat.collective) return null
     const id = alertEventId(a.id)
     const event: AlertEvent = {
       type: 'alert',
@@ -326,7 +373,7 @@ export class EventBuilder {
   /** O "Para responder" da conversa (um por conversa). Sem mensagens: null. */
   replyState(jid: string): BuiltEvent | null {
     const chat = this.chat(jid)
-    if (!chat) return null
+    if (!chat || chat.collective) return null
     const c = this.contact(jid)
     if (!c || c.lastTs === null) return null
     const repo = this.deps.repo.copiloto
@@ -406,7 +453,7 @@ export class EventBuilder {
   /** O resumo mais recente da conversa (da última análise), ou null. */
   summary(jid: string): BuiltEvent | null {
     const chat = this.chat(jid)
-    if (!chat) return null
+    if (!chat || chat.collective) return null
     const a = this.deps.repo.getAnalysis(jid)
     if (!a || !a.summary.trim()) return null
     const id = summaryEventId(jid)

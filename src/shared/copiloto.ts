@@ -208,6 +208,10 @@ export interface CopilotoStatus {
   autoFollowupsQueue: { count: number; nextAt: number | null }
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
+  /** v0.16.0 (Adendo v3.0): anexos que subiram ao Copiloto hoje (dia local) e quantos esperam (download ou subida) */
+  media?: { uploadedToday: number; queued: number }
+  /** v0.16.0: mensagens dos grupos coletivos já aceitas pelo Copiloto (só contagem) */
+  collectiveMessages?: number
 }
 
 /** v0.12.0: um grupo tirado do Copiloto à mão (o JID fica só neste computador). */
@@ -224,6 +228,16 @@ export interface CopilotoSearchStats {
 }
 
 /** A linha de Configurações › Copiloto da Saga. */
+/** v0.16.0 (Adendo v3.0): "Anexos: X enviados hoje, Y na fila" (só contagens). */
+export function mediaLine(m: { uploadedToday: number; queued: number }): string {
+  return `Anexos: ${m.uploadedToday} ${m.uploadedToday === 1 ? 'enviado' : 'enviados'} hoje, ${m.queued} na fila`
+}
+
+/** v0.16.0: "Grupos coletivos: N mensagens enviadas" (só contagem). */
+export function collectiveLine(n: number): string {
+  return `Grupos coletivos: ${n} ${n === 1 ? 'mensagem enviada' : 'mensagens enviadas'}`
+}
+
 export function searchesLine(s: CopilotoSearchStats, now: number = Date.now()): string {
   const n = s.today === 1 ? '1 respondida hoje' : `${s.today} respondidas hoje`
   if (s.lastAt === null) return `Pesquisas do Copiloto: ${n}`
@@ -289,8 +303,10 @@ export const FOLLOWUP_LIMITS = {
   reasonChars: 200,
   /** atualizações por pedido (`followup_update`) */
   updatesMax: 100,
-  /** a busca de follow-ups novos: a cada 5 min enquanto a integração está ligada */
-  pollEveryMs: 5 * 60_000,
+  /** a busca de follow-ups novos: v0.16.0 (Adendo v3.0) a cada 30 s enquanto a integração está ligada (antes 5 min) */
+  pollEveryMs: 30_000,
+  /** v0.16.0: com eventos na fila (carga grande), a busca espera a vez deles, mas nunca mais que isto */
+  maxPollDelayMs: 60_000,
   /** o aviso de enviado/recusado/sem envio continua visível na conversa por este tempo */
   recentMs: 12 * 60 * 60_000
 } as const
@@ -337,7 +353,9 @@ export interface FollowupAuto {
 export const FOLLOWUP_REASON = {
   declined: 'recusado_pelo_mentor',
   outside30: 'fora_30_dias',
-  notFound: 'conversa_nao_encontrada'
+  notFound: 'conversa_nao_encontrada',
+  /** v0.16.0 (Adendo v3.0): o anexo do avulso não pôde ser baixado (expirou, grande demais, tipo não aceito) */
+  attachment: 'anexo_indisponivel'
 } as const
 
 /** Um follow-up, como a interface vê (o alvo do Copiloto não sai do processo principal). */
@@ -361,19 +379,39 @@ export interface FollowupView {
   sendError: string | null
   /** v0.8.0: envio automático (opção ligada e item marcado pelo Copiloto); null = cartão "Abrir para enviar" */
   auto: FollowupAuto | null
+  /** v0.16.0 (Adendo v3.0): o anexo que vai junto (só o tipo e o nome; `ready` = já baixado, pode sair) */
+  media?: AttachmentView | null
+}
+
+/** v0.16.0: o anexo de um envio ou de um follow-up, como a interface mostra (nunca o endereço nem o caminho). */
+export interface AttachmentView {
+  kind: 'image' | 'audio' | 'video' | 'document'
+  fileName: string | null
+  ptt: boolean
+  ready: boolean
+}
+
+/** v0.16.0: o nome do tipo de anexo na tela. */
+export function attachmentLabel(a: Pick<AttachmentView, 'kind' | 'fileName' | 'ptt'>): string {
+  const kind = a.kind === 'image' ? 'imagem' : a.kind === 'video' ? 'vídeo' : a.kind === 'audio' ? (a.ptt ? 'áudio de voz' : 'áudio') : 'documento'
+  return a.fileName ? `${kind}: ${a.fileName}` : kind
 }
 
 export const FOLLOWUP_TEXT = {
   outside30: 'O SagaZap só envia para quem mandou mensagem nos últimos 30 dias. Esta mensagem do Copiloto foi devolvida à equipe.',
   done: 'Esta mensagem do Copiloto já foi enviada, recusada ou cancelada.',
-  notFound: 'Mensagem do Copiloto não encontrada.'
+  notFound: 'Mensagem do Copiloto não encontrada.',
+  mediaPending: 'O anexo desta mensagem ainda está sendo baixado. Tente de novo em alguns segundos.'
 } as const
 
-export type FollowupOpenResult = { ok: true; followup: FollowupView } | { ok: false; code: 'fora_30_dias' | 'done' | 'not_found' | 'disabled'; message: string }
+export type FollowupOpenResult =
+  | { ok: true; followup: FollowupView }
+  | { ok: false; code: 'fora_30_dias' | 'done' | 'not_found' | 'disabled' | 'media_pending'; message: string }
 
 /** Texto do motivo para o mentor (os códigos do contrato viram frases). */
 export function followupReasonText(reason: string | null): string | null {
   if (!reason) return null
+  if (reason === FOLLOWUP_REASON.attachment) return 'o anexo não pôde ser baixado (indisponível, grande demais ou de um tipo não aceito)'
   if (reason === FOLLOWUP_REASON.outside30) return 'fora dos 30 dias (o mentorado não escreveu no último mês)'
   if (reason === FOLLOWUP_REASON.notFound) return 'conversa não encontrada neste computador'
   if (reason === FOLLOWUP_REASON.declined) return 'recusada por você'

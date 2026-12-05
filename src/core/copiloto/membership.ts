@@ -192,6 +192,23 @@ export class GroupMembership {
     return out
   }
 
+  /**
+   * v0.16.0 (Adendo v3.0): os grupos coletivos: cada JID de onde saem mensagens (o grupo escolhido; numa comunidade, ela e
+   * o grupo de avisos dela) → a chave da marca. Um grupo em duas marcas fica com a primeira, na ordem das marcas.
+   */
+  collectiveJids(): Map<string, MembershipKey> {
+    const out = new Map<string, MembershipKey>()
+    const chosen = this.chosen()
+    if (Object.keys(chosen).length === 0) return out
+    const kinds = loadGroupKinds(this.repo)
+    for (const k of MEMBERSHIP_KEYS) {
+      const j = chosen[k]
+      if (!j) continue
+      for (const g of sourceGroups(j, kinds)) if (!out.has(g)) out.set(g, k)
+    }
+    return out
+  }
+
   /** Escolhe (ou tira, com null) o grupo de uma marca. A próxima conferência diária já vale para ele. */
   setGroup(key: MembershipKey, jid: string | null): boolean {
     if (!isMembershipKey(key)) return false

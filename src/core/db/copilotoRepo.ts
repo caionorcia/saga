@@ -135,7 +135,7 @@ export class CopilotoRepo {
 
   /** Desligar: apaga a fila, as mudanças anotadas e a carga inicial feita. */
   clearAll(): void {
-    this.db.exec('DELETE FROM copiloto_outbox; DELETE FROM copiloto_dirty; DELETE FROM copiloto_chats;')
+    this.db.exec('DELETE FROM copiloto_outbox; DELETE FROM copiloto_dirty; DELETE FROM copiloto_chats; DELETE FROM copiloto_media;')
   }
 
   // --- o que mudou ---
@@ -419,6 +419,94 @@ export class CopilotoRepo {
       .get(jid, msgId)
   }
 
+  // --- v0.16.0 (Adendo v3.0): anexos que vão ao Copiloto ---
+
+  mediaGet(msgId: string): MediaRow | null {
+    const r = this.db.prepare('SELECT * FROM copiloto_media WHERE msg_id = ?').get(msgId) as Row | undefined
+    return r ? toMedia(r) : null
+  }
+
+  /** Anota um anexo novo (um que já existe fica como está). `true` se entrou. */
+  mediaInsert(m: Omit<MediaRow, 'attempts' | 'nextAt' | 'lastStatus' | 'createdAt' | 'updatedAt' | 'uploadedAt' | 'remotePath' | 'sha256'> & { sha256?: string | null }): boolean {
+    const now = this.clock.now()
+    const res = this.db
+      .prepare(
+        `INSERT INTO copiloto_media(msg_id, jid, kind, status, local_path, mime, size, sha256, file_name, duration_sec, caption, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(msg_id) DO NOTHING`
+      )
+      .run(m.msgId, m.jid, m.kind, m.status, m.localPath, m.mime, m.size, m.sha256 ?? null, m.fileName, m.durationSec, m.caption, now, now)
+    return Number(res.changes) > 0
+  }
+
+  /** Muda campos de um anexo (só os informados), opcionalmente só se o estado atual for um dos `from`. */
+  mediaUpdate(msgId: string, c: Partial<Pick<MediaRow, 'status' | 'localPath' | 'mime' | 'size' | 'sha256' | 'remotePath' | 'attempts' | 'nextAt' | 'lastStatus' | 'uploadedAt'>>, from?: MediaStatus[]): boolean {
+    const cols: Record<string, string> = {
+      status: 'status',
+      localPath: 'local_path',
+      mime: 'mime',
+      size: 'size',
+      sha256: 'sha256',
+      remotePath: 'remote_path',
+      attempts: 'attempts',
+      nextAt: 'next_at',
+      lastStatus: 'last_status',
+      uploadedAt: 'uploaded_at'
+    }
+    const set = ['updated_at = ?']
+    const args: Array<string | number | null> = [this.clock.now()]
+    for (const [k, col] of Object.entries(cols)) {
+      const v = (c as Record<string, string | number | null | undefined>)[k]
+      if (v === undefined) continue
+      set.push(`${col} = ?`)
+      args.push(v)
+    }
+    const where = from ? ' AND status IN (SELECT value FROM json_each(?))' : ''
+    const res = this.db.prepare(`UPDATE copiloto_media SET ${set.join(', ')} WHERE msg_id = ?${where}`).run(...args, msgId, ...(from ? [JSON.stringify(from)] : []))
+    return Number(res.changes) > 0
+  }
+
+  /** O próximo anexo baixado que já pode subir (mais antigo primeiro), ou null. */
+  mediaDueUpload(now: number): MediaRow | null {
+    const r = this.db.prepare("SELECT * FROM copiloto_media WHERE status = 'downloaded' AND next_at <= ? ORDER BY next_at, created_at LIMIT 1").get(now) as Row | undefined
+    return r ? toMedia(r) : null
+  }
+
+  /** Quando o próximo anexo baixado pode subir (epoch ms), ou null. */
+  mediaNextUploadAt(): number | null {
+    const r = this.db.prepare("SELECT MIN(next_at) AS t FROM copiloto_media WHERE status = 'downloaded'").get() as Row
+    return typeof r.t === 'number' ? r.t : null
+  }
+
+  /** v0.16.0 (diagnóstico): anexos que subiram desde `since` e quantos esperam (download ou subida). */
+  mediaCounts(since: number): { uploadedToday: number; queued: number } {
+    const r = this.db
+      .prepare(
+        `SELECT SUM(CASE WHEN status = 'uploaded' AND uploaded_at >= ? THEN 1 ELSE 0 END) AS u,
+                SUM(CASE WHEN status IN ('queued', 'downloaded') THEN 1 ELSE 0 END) AS q FROM copiloto_media`
+      )
+      .get(since) as Row
+    return { uploadedToday: r.u ?? 0, queued: r.q ?? 0 }
+  }
+
+  /** Os anexos esperando o download (para pôr de novo na fila do WhatsApp ao abrir). */
+  mediaQueued(limit: number): Array<{ msgId: string; ts: number }> {
+    return (
+      this.db
+        .prepare("SELECT c.msg_id, COALESCE(m.ts, 0) AS ts FROM copiloto_media c LEFT JOIN messages m ON m.id = c.msg_id WHERE c.status = 'queued' ORDER BY c.created_at LIMIT ?")
+        .all(limit) as Row[]
+    ).map((r) => ({ msgId: r.msg_id, ts: r.ts }))
+  }
+
+  /** v0.16.0: quantas mensagens dos grupos coletivos o Copiloto já aceitou (só contagem). */
+  doneMessagesIn(jids: ReadonlyArray<string>): number {
+    if (jids.length === 0) return 0
+    return (
+      this.db
+        .prepare("SELECT COUNT(*) AS n FROM copiloto_outbox WHERE status = 'done' AND event_id LIKE 'sz1:m:%' AND jid IN (SELECT value FROM json_each(?))")
+        .get(JSON.stringify(jids)) as Row
+    ).n
+  }
+
   private tx(fn: () => void): void {
     if (this.db.isTransaction) {
       fn()
@@ -432,6 +520,53 @@ export class CopilotoRepo {
       this.db.exec('ROLLBACK')
       throw e
     }
+  }
+}
+
+export type MediaStatus = 'queued' | 'downloaded' | 'uploaded' | 'unavailable' | 'too_large' | 'failed'
+
+/** v0.16.0: um anexo de mensagem que vai ao Copiloto (`copiloto_media`). */
+export interface MediaRow {
+  msgId: string
+  jid: string
+  kind: 'image' | 'audio' | 'video' | 'document' | 'sticker'
+  status: MediaStatus
+  localPath: string | null
+  mime: string | null
+  size: number | null
+  sha256: string | null
+  fileName: string | null
+  durationSec: number | null
+  caption: string | null
+  remotePath: string | null
+  attempts: number
+  nextAt: number
+  lastStatus: string | null
+  createdAt: number
+  updatedAt: number
+  uploadedAt: number | null
+}
+
+function toMedia(r: Row): MediaRow {
+  return {
+    msgId: r.msg_id,
+    jid: r.jid,
+    kind: r.kind,
+    status: r.status,
+    localPath: r.local_path ?? null,
+    mime: r.mime ?? null,
+    size: r.size ?? null,
+    sha256: r.sha256 ?? null,
+    fileName: r.file_name ?? null,
+    durationSec: r.duration_sec ?? null,
+    caption: r.caption ?? null,
+    remotePath: r.remote_path ?? null,
+    attempts: r.attempts ?? 0,
+    nextAt: r.next_at ?? 0,
+    lastStatus: r.last_status ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    uploadedAt: r.uploaded_at ?? null
   }
 }
 

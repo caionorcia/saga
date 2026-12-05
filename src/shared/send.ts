@@ -82,6 +82,15 @@ export interface SendView {
   sentAt: number | null
   /** motivo curto (sem conteúdo de mensagens) em `failed`/`unknown`/`expired` */
   error: string | null
+  /** v0.16.0 (Adendo v3.0): o anexo que vai junto (avulso do Copiloto); null/ausente = só texto */
+  media?: SendAttachment | null
+}
+
+/** v0.16.0: o anexo de um envio, como a interface mostra (só o tipo e o nome; nunca o caminho). */
+export interface SendAttachment {
+  kind: 'image' | 'audio' | 'video' | 'document'
+  fileName: string | null
+  ptt: boolean
 }
 
 /** O que mostrar no diálogo de confirmação. */
@@ -101,6 +110,8 @@ export interface SendPreview {
   forced: boolean
   /** v0.4.1: agora está fora do horário de envio (só chega aqui com `forced`); null = dentro ou sem horário */
   outsideHours: SendHoursInfo | null
+  /** v0.16.0: o anexo do avulso do Copiloto que vai junto (o texto é a legenda); ausente = só texto */
+  media?: SendAttachment | null
 }
 
 /** O que a confirmação mostra quando está fora do horário e ainda sem "Forçar envio" (sem token: nada pode sair). */
@@ -138,6 +149,8 @@ export interface PrepareSendInput {
   forced?: boolean
   /** v0.6.0: `avulsa` = mensagem escrita fora das sugestões (sem citação); padrão `reply` */
   kind?: SendKind
+  /** v0.16.0: o id do rascunho da avulsa (o de um follow-up do Copiloto traz o anexo dele; o texto pode ser vazio) */
+  draftId?: string
 }
 
 export interface SendReplyInput {
