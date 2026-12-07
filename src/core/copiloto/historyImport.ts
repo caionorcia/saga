@@ -24,7 +24,7 @@ import type { Clock } from '../clock'
 import type { Repo } from '../db/repo'
 import type { EventBuilder } from './events'
 import { serialize } from './events'
-import { GROUP_HISTORY_LIMITS, loadRun, mayHaveOlder } from '../wa/groupHistory'
+import { GROUP_HISTORY_LIMITS, loadRun, mayHaveOlder, saveRun } from '../wa/groupHistory'
 import type { HistoryImportAction, HistoryImportView, HistoryImportWait } from '../../shared/copiloto'
 import { HISTORY_IMPORT_TEXT } from '../../shared/copiloto'
 
@@ -80,6 +80,8 @@ export interface HistoryImportState {
   nextAt: number
   /** conversas seguidas em que o celular não respondeu */
   phoneSilent: number
+  /** v0.19.1: só o que já está neste computador (nada é pedido ao celular) */
+  localOnly?: boolean
 }
 
 type PostResult = { kind: 'network' } | { kind: 'http'; status: number; body: unknown }
@@ -135,7 +137,7 @@ export class HistoryImport {
   view(): HistoryImportView {
     const s = this.load()
     if (!s)
-      return { state: 'idle', pausedBy: null, wait: null, phase: null, startedAt: null, finishedAt: null, cutoff: null, total: 0, done: 0, messages: 0, oldestTs: null }
+      return { state: 'idle', pausedBy: null, wait: null, phase: null, startedAt: null, finishedAt: null, cutoff: null, total: 0, done: 0, messages: 0, oldestTs: null, localOnly: false }
     const now = this.h.clock.now()
     const running = s.state === 'running'
     let phase: HistoryImportView['phase'] = null
@@ -155,7 +157,8 @@ export class HistoryImport {
       total: s.order.length,
       done: Math.min(s.index, s.order.length),
       messages: s.messages,
-      oldestTs: s.oldestTs
+      oldestTs: s.oldestTs,
+      localOnly: s.localOnly === true
     }
   }
 
@@ -180,16 +183,24 @@ export class HistoryImport {
       if (s?.state === 'running') {
         s.state = 'paused'
         s.pausedBy = 'user'
+        // v0.19.1: pausar também para os pedidos ao celular desta importação (a conversa pede de novo ao continuar)
+        this.stopPhone(now)
+        s.phoneAsked = false
         this.save(s)
         this.h.repo.logEvent('copiloto_history', `importação do histórico pausada: ${s.index} de ${s.order.length} conversa(s)`)
       }
       return null
     }
     if (!enabled) return HISTORY_IMPORT_TEXT.off
-    if (action === 'resume') {
+    if (action === 'resume' || action === 'resume_local') {
       if (s?.state === 'paused') {
         s.state = 'running'
         s.pausedBy = null
+        s.localOnly = action === 'resume_local'
+        if (s.localOnly) {
+          this.stopPhone(now)
+          s.phoneAsked = false
+        }
         s.nextAt = now
         s.phoneSilent = 0
         this.failures = 0
@@ -199,7 +210,7 @@ export class HistoryImport {
       }
       return null
     }
-    if (action === 'start' && s && s.state !== 'done') return null
+    if ((action === 'start' || action === 'start_local') && s && s.state !== 'done') return null
     const b = this.h.builder()
     if (!b) return HISTORY_IMPORT_TEXT.noRoster
     const order = this.candidates(b)
@@ -222,7 +233,8 @@ export class HistoryImport {
       oldestTs: null,
       invalid: 0,
       nextAt: now,
-      phoneSilent: 0
+      phoneSilent: 0,
+      localOnly: action === 'start_local' || action === 'restart_local'
     }
     this.failures = 0
     this.maxBatch = HISTORY_IMPORT.batchEvents
@@ -289,8 +301,17 @@ export class HistoryImport {
     return this.sendStep(s, b, jid, now)
   }
 
+  /** v0.19.1: encerra o pedido ao celular desta importação que ainda anda (a busca manual não é tocada). */
+  private stopPhone(now: number): void {
+    const run = loadRun(this.h.repo)
+    if (!run || run.source !== 'import' || run.state === 'done') return
+    saveRun(this.h.repo, { ...run, state: 'done', finishedAt: now, pending: null })
+  }
+
   /** O pedido ao celular da conversa de agora: 'wait' enquanto ele anda; 'go' para mandar. */
   private phoneStep(s: HistoryImportState, jid: string, now: number): 'wait' | 'go' {
+    // v0.19.1: só o que já está neste computador: nada é pedido ao celular
+    if (s.localOnly) return 'go'
     const repo = this.h.repo
     const run = loadRun(repo)
     const ours = !!run && run.source === 'import' && run.order.length === 1 && run.order[0] === jid && run.startedAt >= s.startedAt

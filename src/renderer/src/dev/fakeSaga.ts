@@ -667,7 +667,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     searches: { today: 0, lastAt: null },
     media: { uploadedToday: 0, queued: 0 },
     collectiveMessages: 0,
-    historyImport: { state: 'idle', pausedBy: null, wait: null, phase: null, startedAt: null, finishedAt: null, cutoff: null, total: 0, done: 0, messages: 0, oldestTs: null },
+    historyImport: { state: 'idle', pausedBy: null, wait: null, phase: null, startedAt: null, finishedAt: null, cutoff: null, total: 0, done: 0, messages: 0, oldestTs: null, localOnly: false },
     followupTestUntil: null,
     convosActive: 0,
     campaigns: { queued: 0, nextAt: null },
@@ -731,7 +731,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     const started = now - 5 * 3_600_000
     const cutoff = new Date(started)
     cutoff.setMonth(cutoff.getMonth() - 12)
-    const base: HistoryImportView = { state: 'running', pausedBy: null, wait: null, phase: 'send', startedAt: started, finishedAt: null, cutoff: cutoff.getTime(), total: 242, done: 36, messages: 8412, oldestTs: cutoff.getTime() + 3 * 86_400_000 }
+    const base: HistoryImportView = { state: 'running', pausedBy: null, wait: null, phase: 'send', startedAt: started, finishedAt: null, cutoff: cutoff.getTime(), total: 242, done: 36, messages: 8412, oldestTs: cutoff.getTime() + 3 * 86_400_000, localOnly: false }
     if (opts.historyImport === 'paused') copiloto.historyImport = { ...base, state: 'paused', pausedBy: 'user', phase: null }
     else if (opts.historyImport === 'server') copiloto.historyImport = { ...base, state: 'paused', pausedBy: 'server', phase: null, done: 0, messages: 0, oldestTs: null }
     else if (opts.historyImport === 'done') copiloto.historyImport = { ...base, state: 'done', phase: null, finishedAt: now - 3_600_000, done: 242, messages: 51873 }
@@ -1251,12 +1251,13 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         return { ok: true, status: structuredClone(copiloto) }
       }
       if (!copiloto.enabled) return { ok: false, message: HISTORY_IMPORT_TEXT.off }
-      if (action === 'resume') {
-        if (h.state === 'paused') copiloto.historyImport = { ...h, state: 'running', pausedBy: null, phase: 'send' }
-      } else if (action === 'restart' || h.state === 'idle') {
+      const local = action.endsWith('_local')
+      if (action === 'resume' || action === 'resume_local') {
+        if (h.state === 'paused') copiloto.historyImport = { ...h, state: 'running', pausedBy: null, phase: 'send', localOnly: local }
+      } else if (action === 'restart' || action === 'restart_local' || h.state === 'idle') {
         const cutoff = new Date(now)
         cutoff.setMonth(cutoff.getMonth() - 12)
-        copiloto.historyImport = { state: 'running', pausedBy: null, wait: null, phase: 'phone', startedAt: Date.now(), finishedAt: null, cutoff: cutoff.getTime(), total: 242, done: 0, messages: 0, oldestTs: null }
+        copiloto.historyImport = { state: 'running', pausedBy: null, wait: null, phase: local ? 'send' : 'phone', startedAt: Date.now(), finishedAt: null, cutoff: cutoff.getTime(), total: 242, done: 0, messages: 0, oldestTs: null, localOnly: local }
       }
       return { ok: true, status: structuredClone(copiloto) }
     },

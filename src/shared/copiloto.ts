@@ -221,8 +221,9 @@ export interface CopilotoStatus {
 }
 
 /** v0.19.0 (Adendo v3.2): o que os botões do "Importar histórico (12 meses)" pedem. */
-export type HistoryImportAction = 'start' | 'pause' | 'resume' | 'restart'
-export const HISTORY_IMPORT_ACTIONS: ReadonlySet<string> = new Set<HistoryImportAction>(['start', 'pause', 'resume', 'restart'])
+/** v0.19.1: `_local` = só o que já está neste computador (nada é pedido ao celular). */
+export type HistoryImportAction = 'start' | 'pause' | 'resume' | 'restart' | 'start_local' | 'resume_local' | 'restart_local'
+export const HISTORY_IMPORT_ACTIONS: ReadonlySet<string> = new Set<HistoryImportAction>(['start', 'pause', 'resume', 'restart', 'start_local', 'resume_local', 'restart_local'])
 
 /**
  * Por que a importação não anda agora (a tela explica em português simples):
@@ -255,13 +256,18 @@ export interface HistoryImportView {
   /** mensagens aceitas pelo Copiloto e a mais antiga delas (epoch ms; null = nenhuma ainda) */
   messages: number
   oldestTs: number | null
+  /** v0.19.1: só o que já está neste computador (nada é pedido ao celular) */
+  localOnly: boolean
 }
 
 export const HISTORY_IMPORT_TEXT = {
   start: 'Importar histórico (12 meses)',
+  startLocal: 'Importar só o que já está no computador',
   restart: 'Importar de novo',
+  restartLocal: 'Importar de novo, só do computador',
   pause: 'Pausar',
-  resume: 'Continuar',
+  resume: 'Continuar pedindo ao celular',
+  resumeLocal: 'Continuar só com o que está no computador',
   confirmRestart:
     'Importar de novo? Tudo dos últimos 12 meses é enviado outra vez. O Copiloto não duplica nada (cada mensagem tem o mesmo código), mas leva o mesmo tempo da primeira vez.',
   off: 'Ligue o envio para o Copiloto antes de importar o histórico.',
@@ -305,7 +311,7 @@ export function historyImportLine(v: HistoryImportView): string | null {
     if (v.pausedBy === 'phone') return `Importação parada: ${HISTORY_IMPORT_TEXT.phoneSilent} (${v.done} de ${v.total} conversas)`
     return `Importação pausada em ${v.done} de ${v.total} conversas (${sent})`
   }
-  const doing = v.phase === 'phone' ? ' · pedindo ao celular as mensagens antigas' : v.phase === 'pause' ? ' · pausa entre conversas' : ''
+  const doing = v.phase === 'phone' ? ' · pedindo ao celular as mensagens antigas' : v.phase === 'pause' ? ' · pausa entre conversas' : v.localOnly ? ' · só o que está no computador' : ''
   const waiting = v.wait ? ` · ${WAIT_TEXT[v.wait]}` : ''
   return `Importando ${current} de ${v.total} conversas · ${sent}${doing}${waiting}`
 }

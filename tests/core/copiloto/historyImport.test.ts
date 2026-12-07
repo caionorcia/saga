@@ -473,3 +473,43 @@ describe('v0.19.0 importar histórico: progresso, resumo e botões', () => {
 function OLDJID(): string {
   return '554788887777@s.whatsapp.net'
 }
+
+describe('v0.19.1 só o que já está no computador', () => {
+  it('"start_local": nada é pedido ao celular e as mensagens guardadas vão com historical', async () => {
+    ctx.add(ANA, { text: 'antiga', ...daysAgo(100) })
+    phoneReply = 'started'
+    await enable()
+    await drainLive()
+    calls = []
+    expect(sync.historyImportAction('start_local').ok).toBe(true)
+    await run()
+    expect(phoneAsks).toEqual([])
+    expect(state()).toMatchObject({ state: 'done', localOnly: true })
+    expect(histEvents().length).toBe(1)
+    expect(sync.status().historyImport!.localOnly).toBe(true)
+  })
+
+  it('"Pausar" encerra o pedido ao celular em andamento; "Continuar só com o computador" segue sem pedir de novo', async () => {
+    ctx.add(ANA, { text: 'antiga', ...daysAgo(100) })
+    phoneReply = 'started'
+    await startImport()
+    await run(6, () => false)
+    expect(phoneAsks.length).toBe(1)
+    expect(loadRun(ctx.repo)!.state).toBe('running')
+    expect(sync.historyImportAction('pause').ok).toBe(true)
+    expect(loadRun(ctx.repo)!.state).toBe('done')
+    expect(sync.historyImportAction('resume_local').ok).toBe(true)
+    await run()
+    expect(phoneAsks.length).toBe(1)
+    expect(state()).toMatchObject({ state: 'done', localOnly: true })
+    expect(histEvents().length).toBe(1)
+  })
+
+  it('a busca manual no celular não é tocada pela pausa', async () => {
+    ctx.add(ANA, { text: 'antiga', ...daysAgo(100) })
+    await startImport()
+    saveRun(ctx.repo, newRun(ctx.clock.now(), 0, [ANA], 0))
+    expect(sync.historyImportAction('pause').ok).toBe(true)
+    expect(loadRun(ctx.repo)!.state).toBe('running')
+  })
+})

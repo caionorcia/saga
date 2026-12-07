@@ -11,13 +11,13 @@ import { Info } from './SettingsParts'
  */
 export function HistoryImportPanel({ view, onStatus }: { view: HistoryImportView; onStatus: (s: CopilotoStatus) => void }) {
   const [busy, setBusy] = useState(false)
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useState<'restart' | 'restart_local' | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
 
   const act = async (action: HistoryImportAction) => {
     setBusy(true)
     setMsg(null)
-    setConfirm(false)
+    setConfirm(null)
     try {
       const r = await window.saga.copilotoHistoryImport(action)
       if (r.ok) onStatus(r.status)
@@ -34,9 +34,14 @@ export function HistoryImportPanel({ view, onStatus }: { view: HistoryImportView
     <div className="history-import" data-testid="history-import">
       <div className="export-row">
         {view.state === 'idle' && (
-          <button type="button" className="btn" disabled={busy} onClick={() => void act('start')}>
-            {HISTORY_IMPORT_TEXT.start}
-          </button>
+          <>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act('start_local')}>
+              {HISTORY_IMPORT_TEXT.startLocal}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void act('start')}>
+              {HISTORY_IMPORT_TEXT.start}
+            </button>
+          </>
         )}
         {view.state === 'running' && (
           <button type="button" className="btn" disabled={busy} onClick={() => void act('pause')}>
@@ -44,22 +49,32 @@ export function HistoryImportPanel({ view, onStatus }: { view: HistoryImportView
           </button>
         )}
         {view.state === 'paused' && (
-          <button type="button" className="btn" disabled={busy} onClick={() => void act('resume')}>
-            {HISTORY_IMPORT_TEXT.resume}
-          </button>
+          <>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act('resume_local')}>
+              {HISTORY_IMPORT_TEXT.resumeLocal}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void act('resume')}>
+              {HISTORY_IMPORT_TEXT.resume}
+            </button>
+          </>
         )}
         {view.state === 'done' && !confirm && (
-          <button type="button" className="btn" disabled={busy} onClick={() => setConfirm(true)}>
-            {HISTORY_IMPORT_TEXT.restart}
-          </button>
+          <>
+            <button type="button" className="btn" disabled={busy} onClick={() => setConfirm('restart_local')}>
+              {HISTORY_IMPORT_TEXT.restartLocal}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setConfirm('restart')}>
+              {HISTORY_IMPORT_TEXT.restart}
+            </button>
+          </>
         )}
         {confirm && (
           <span className="confirm" role="group" aria-label="Confirmar importar de novo">
             {HISTORY_IMPORT_TEXT.confirmRestart}
-            <button type="button" className="btn btn-small" disabled={busy} onClick={() => void act('restart')}>
+            <button type="button" className="btn btn-small" disabled={busy} onClick={() => void act(confirm)}>
               Sim, importar de novo
             </button>
-            <button type="button" className="btn btn-small" onClick={() => setConfirm(false)}>
+            <button type="button" className="btn btn-small" onClick={() => setConfirm(null)}>
               Cancelar
             </button>
           </span>
@@ -84,7 +99,8 @@ export function HistoryImportPanel({ view, onStatus }: { view: HistoryImportView
         entre uma conversa e outra. Pode levar alguns dias. Fotos, vídeos e documentos antigos não são baixados (o Copiloto
         só fica sabendo que havia um anexo) e áudios antigos não são transcritos. As mensagens novas continuam indo na
         hora, antes do histórico. Nada é enviado a ninguém no WhatsApp. Pode pausar e continuar quando quiser; se o
-        computador desligar, continua de onde parou.
+        computador desligar, continua de onde parou. Com "só o que já está no computador", nada é pedido ao celular: vai o
+        que o SagaZap já guardou (mais rápido, sem risco nenhum com o WhatsApp); dá para buscar o resto no celular depois.
       </Info>
     </div>
   )

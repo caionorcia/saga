@@ -1146,3 +1146,10 @@ outra pessoa → só o nome, nunca o telefone), `direction`, `message_type`, `se
   (lotes de ~7 s; pausas de 20–60 s só nas conversas que pediram ao celular ou mandaram algo). Uma conversa que começou
   há menos de 12 meses pede pelo menos uma vez (o celular responde "nada antes" e ela fica marcada). Com 1 a 3 pedidos
   por conversa: ~250 a 750 pedidos → ~4 a 13 dias; o pior caso (10 pedidos em todas) passaria de um mês.
+
+## SagaZap 0.19.1: importar só o que já está no computador
+
+- "Importar histórico" passa a ter duas formas. A primeira, **só o que já está no computador** (`localOnly`), não faz nenhum pedido ao celular e manda o que o SagaZap já guardou. É a recomendada e não acrescenta nenhum risco com o WhatsApp. A segunda **pede ao celular** o que faltar, como na 0.19.0.
+- Pausada, a importação pode continuar de qualquer uma das duas formas.
+- "Pausar" agora também encerra o pedido ao celular dessa importação que ainda estava em andamento. A busca manual não é tocada.
+- Para o Copiloto nada muda: o mesmo evento com `historical: true`.

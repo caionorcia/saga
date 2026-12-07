@@ -21,6 +21,7 @@ describe('Importar histórico (12 meses)', () => {
     const panel = await screen.findByTestId('history-import')
     expect(within(panel).getByText('O que é importado?')).toBeTruthy()
     expect(within(panel).getByText(/últimos 12 meses/)).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: 'Importar só o que já está no computador' })).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Importar histórico (12 meses)' }))
     await within(panel).findByRole('button', { name: 'Pausar' })
     expect(within(panel).getByTestId('history-import-line').textContent).toMatch(/^Importando 1 de 242 conversas/)
@@ -32,18 +33,20 @@ describe('Importar histórico (12 meses)', () => {
     const panel = await screen.findByTestId('history-import')
     expect(within(panel).getByTestId('history-import-line').textContent).toMatch(/^Importando 37 de 242 conversas · 8412 mensagens enviadas/)
     fireEvent.click(within(panel).getByRole('button', { name: 'Pausar' }))
-    await within(panel).findByRole('button', { name: 'Continuar' })
+    await within(panel).findByRole('button', { name: 'Continuar só com o que está no computador' })
+    expect(within(panel).getByRole('button', { name: 'Continuar pedindo ao celular' })).toBeTruthy()
     expect(within(panel).getByTestId('history-import-line').textContent).toMatch(/^Importação pausada em 36 de 242 conversas/)
-    fireEvent.click(within(panel).getByRole('button', { name: 'Continuar' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Continuar só com o que está no computador' }))
     await within(panel).findByRole('button', { name: 'Pausar' })
-    expect(ctl.calls.filter((c) => c.method === 'copilotoHistoryImport').map((c) => c.args[0])).toEqual(['pause', 'resume'])
+    expect(within(panel).getByTestId('history-import-line').textContent).toMatch(/só o que está no computador/)
+    expect(ctl.calls.filter((c) => c.method === 'copilotoHistoryImport').map((c) => c.args[0])).toEqual(['pause', 'resume_local'])
   })
 
   it('o Copiloto ainda não aceita: o aviso em português simples e "Continuar"', async () => {
     mount('server')
     const panel = await screen.findByTestId('history-import')
     expect(within(panel).getByTestId('history-import-line').textContent).toMatch(/^O Copiloto ainda não aceita o histórico — tente de novo depois/)
-    expect(within(panel).getByRole('button', { name: 'Continuar' })).toBeTruthy()
+    expect(within(panel).getByRole('button', { name: 'Continuar pedindo ao celular' })).toBeTruthy()
   })
 
   it('terminou: o resumo; "Importar de novo" pede confirmação (Cancelar não faz nada)', async () => {
