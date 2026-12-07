@@ -27,7 +27,7 @@ import type {
 } from '../../../shared/api'
 import { NOT_CONFIRMED_TEXT, SEND_LIMITS, SEND_REFUSAL_TEXT } from '../../../shared/send'
 import { MEMBERSHIP_LIMITS, MEMBERSHIP_SLOTS, MEMBERSHIP_TEXT, TEAM_SLOTS, type TeamGroupsView, type MembershipGroupOption, type MembershipSlotView } from '../../../shared/membership'
-import { COPILOTO_TEXT, CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, FOLLOWUP_TEXT, isCopilotoUrl, type CampaignView, type ConvoView, type CopilotoStatus, type FollowupView } from '../../../shared/copiloto'
+import { COPILOTO_TEXT, CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, FOLLOWUP_TEXT, HISTORY_IMPORT_TEXT, isCopilotoUrl, type CampaignView, type ConvoView, type CopilotoStatus, type FollowupView, type HistoryImportView } from '../../../shared/copiloto'
 
 export const DEFAULT_STATE: AppState = {
   conn: 'open',
@@ -102,6 +102,11 @@ export interface FakeOptions {
    * "Transcrever") e o Copiloto aparece ligado com pesquisas respondidas hoje; padrão: desligado
    */
   oldHistory?: boolean
+  /**
+   * v0.19.0 (Adendo v3.2): "Importar histórico (12 meses)" com o Copiloto ligado: `running` = importando (37 de 242),
+   * `paused` = pausada por você, `server` = o Copiloto ainda não aceita, `done` = o resumo do fim; padrão: nunca rodou
+   */
+  historyImport?: 'running' | 'paused' | 'server' | 'done'
   /**
    * v0.10.0: um follow-up de sumido no grupo de exemplo: `draft` = tentativa 2 de 4 com o rascunho e os botões;
    * `needs` = o mentorado respondeu pedindo algo que só o mentor decide ("Precisa de você"); padrão: nenhum
@@ -662,6 +667,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     searches: { today: 0, lastAt: null },
     media: { uploadedToday: 0, queued: 0 },
     collectiveMessages: 0,
+    historyImport: { state: 'idle', pausedBy: null, wait: null, phase: null, startedAt: null, finishedAt: null, cutoff: null, total: 0, done: 0, messages: 0, oldestTs: null },
     followupTestUntil: null,
     convosActive: 0,
     campaigns: { queued: 0, nextAt: null },
@@ -719,6 +725,18 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     state.campaignBrake = copiloto.campaignBrake
   }
   if (opts.autoFollowups) Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 5, autoFollowups: true })
+  // v0.19.0: o "Importar histórico (12 meses)" (números de exemplo)
+  if (opts.historyImport) {
+    Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, rosterAt: now, chats: 242, lastSentAt: now - 60_000 })
+    const started = now - 5 * 3_600_000
+    const cutoff = new Date(started)
+    cutoff.setMonth(cutoff.getMonth() - 12)
+    const base: HistoryImportView = { state: 'running', pausedBy: null, wait: null, phase: 'send', startedAt: started, finishedAt: null, cutoff: cutoff.getTime(), total: 242, done: 36, messages: 8412, oldestTs: cutoff.getTime() + 3 * 86_400_000 }
+    if (opts.historyImport === 'paused') copiloto.historyImport = { ...base, state: 'paused', pausedBy: 'user', phase: null }
+    else if (opts.historyImport === 'server') copiloto.historyImport = { ...base, state: 'paused', pausedBy: 'server', phase: null, done: 0, messages: 0, oldestTs: null }
+    else if (opts.historyImport === 'done') copiloto.historyImport = { ...base, state: 'done', phase: null, finishedAt: now - 3_600_000, done: 242, messages: 51873 }
+    else copiloto.historyImport = base
+  }
   applyAuto()
   applyCampaignAuto()
 
@@ -1225,6 +1243,23 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       copiloto.historyFetch = { state: 'running', startedAt: Date.now(), finishedAt: null, groups: 4, done: 1, requests: 3, received: 120, noAnchor: 1, capped: false }
       return { ok: true, status: { ...copiloto } }
     },
+    copilotoHistoryImport: async (action) => {
+      record('copilotoHistoryImport', [action], undefined)
+      const h = copiloto.historyImport!
+      if (action === 'pause') {
+        if (h.state === 'running') copiloto.historyImport = { ...h, state: 'paused', pausedBy: 'user', phase: null, wait: null }
+        return { ok: true, status: structuredClone(copiloto) }
+      }
+      if (!copiloto.enabled) return { ok: false, message: HISTORY_IMPORT_TEXT.off }
+      if (action === 'resume') {
+        if (h.state === 'paused') copiloto.historyImport = { ...h, state: 'running', pausedBy: null, phase: 'send' }
+      } else if (action === 'restart' || h.state === 'idle') {
+        const cutoff = new Date(now)
+        cutoff.setMonth(cutoff.getMonth() - 12)
+        copiloto.historyImport = { state: 'running', pausedBy: null, wait: null, phase: 'phone', startedAt: Date.now(), finishedAt: null, cutoff: cutoff.getTime(), total: 242, done: 0, messages: 0, oldestTs: null }
+      }
+      return { ok: true, status: structuredClone(copiloto) }
+    },
     copilotoMembershipGroups: async () => membershipGroups.map((g) => ({ ...g })),
     copilotoSetMembershipGroup: async (key, jid) => {
       record('copilotoSetMembershipGroup', [key, jid], undefined)
@@ -1377,6 +1412,8 @@ declare global {
  * `?theme=dark|light|system` escolhe o tema salvo e `?hours=outside` põe o relógio do horário de envio fora dele.
  * `?auto=1` (v0.8.0) liga o envio automático dos follow-ups do Copiloto (o da conversa individual aparece agendado).
  * `?old=1` (v0.9.0) põe histórico antigo (com um áudio para "Transcrever") e o Copiloto ligado com pesquisas.
+ * `?import=running|paused|server|done` (v0.19.0) mostra o "Importar histórico (12 meses)" importando, pausado, recusado
+ * pelo Copiloto ou terminado (com o resumo).
  * `?campaign=1` (v0.14.0) põe uma campanha no privado esperando o "Enviar" na primeira conversa individual.
  * `?campaign=auto` (v0.15.0) a mesma campanha com o envio automático ligado; `?campaign=brake`, pausada pelo freio.
  * `?convo=draft|needs` (v0.10.0) põe um follow-up de sumido no grupo de exemplo (rascunho da tentativa 2, ou "Precisa de você").
@@ -1397,7 +1434,7 @@ export async function installFakeSaga(): Promise<void> {
   if (patch.conn === 'waiting_retry' && patch.retryAt === undefined) patch.retryAt = Date.now() + 2 * 60_000
   const t = params.get('theme')
   const theme = t === 'light' || t === 'dark' || t === 'system' ? t : undefined
-  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', sendBreak: params.get('break') === '1', ...(params.get('perday') ? { autoPerDay: Number(params.get('perday')) } : {}), campaign: params.get('campaign') === 'auto' || params.get('campaign') === 'brake' ? (params.get('campaign') as 'auto' | 'brake') : params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
+  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', sendBreak: params.get('break') === '1', ...(params.get('perday') ? { autoPerDay: Number(params.get('perday')) } : {}), ...(['running', 'paused', 'server', 'done'].includes(params.get('import') ?? '') ? { historyImport: params.get('import') as 'running' | 'paused' | 'server' | 'done' } : {}), campaign: params.get('campaign') === 'auto' || params.get('campaign') === 'brake' ? (params.get('campaign') as 'auto' | 'brake') : params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
   window.saga = ctl.api
   window.__sagaFake = ctl
 }

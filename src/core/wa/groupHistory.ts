@@ -95,6 +95,8 @@ export interface GroupHistoryGroup {
   misses: number
   /** a unidade ainda não é conhecida e o pedido em milissegundos ficou sem resposta: o próximo deste ponto vai em segundos */
   nextUnit?: HistoryTsUnit
+  /** v0.19.0: pedidos já feitos para esta conversa (só com `maxPerGroup`) */
+  requests?: number
 }
 
 export interface GroupHistoryRun {
@@ -112,6 +114,13 @@ export interface GroupHistoryRun {
   pending: { jid: string; anchorId: string; at: number; unit?: HistoryTsUnit } | null
   /** pedidos seguidos sem resposta */
   misses: number
+  /**
+   * v0.19.0 (Adendo v3.2): a busca de uma conversa pedida pelo "Importar histórico (12 meses)" (uma por vez; a tela da
+   * busca manual não mostra esta). Ausente = a busca manual.
+   */
+  source?: 'import'
+  /** v0.19.0: no máximo isto de pedidos por conversa (depois, a conversa fica com o que chegou) */
+  maxPerGroup?: number
 }
 
 export function loadRun(repo: Repo): GroupHistoryRun | null {
@@ -209,7 +218,8 @@ export const reachedTarget = (ts: number, target: number): boolean => ts - targe
 /** Para a tela (só contagens). */
 export function runView(repo: Repo, now: number): GroupHistoryFetchView | null {
   const run = loadRun(repo)
-  if (!run) return null
+  // v0.19.0: a busca de uma conversa do "Importar histórico" aparece no progresso da importação, não aqui
+  if (!run || run.source === 'import') return null
   const groups = run.order.length
   const done = run.order.filter((j) => run.groups[j] && run.groups[j].s !== 'pending').length
   return {

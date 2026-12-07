@@ -56,11 +56,17 @@ export interface MessageEvent {
   sent_at: string
   text: string | null
   is_transcription: boolean
-  transcription_status: 'done' | 'failed' | 'unavailable' | 'pending' | null
+  /** v0.19.0 (Adendo v3.2): `skipped` só no histórico importado (áudio antigo sem transcrição guardada; não é transcrito) */
+  transcription_status: 'done' | 'failed' | 'unavailable' | 'pending' | 'skipped' | null
   has_media: boolean
   sent_via_sagazap: boolean
   /** v0.16.0: só depois de o arquivo subir ao Copiloto (o mesmo id é reenviado com ele) */
   media?: MessageMedia
+  /**
+   * v0.19.0 (Adendo v3.2, contrato v1.8): mensagem do "Importar histórico (12 meses)", anterior à janela dos 30 dias. Só
+   * nesses eventos (ausente nos de sempre). O Copiloto guarda sem criar alerta, pendência, resposta nem análise.
+   */
+  historical?: true
 }
 
 export interface AlertEvent {
@@ -266,6 +272,22 @@ export class EventBuilder {
     if (!this.inWindow(m.ts) && !this.latestOfIdleGroup(m)) return null
     const chat = this.chat(m.jid)
     if (!chat) return null
+    return this.build(m, chat, false)
+  }
+
+  /**
+   * v0.19.0 (Adendo v3.2): a mensagem como evento do histórico importado (`historical: true`): o mesmo id e os mesmos
+   * campos (remetente pelas mesmas regras), sem `media` (o anexo antigo não é baixado) e, no áudio sem transcrição
+   * guardada, `text: null` + `transcription_status: "skipped"` (áudio antigo não é transcrito). Quem chama escolhe o
+   * período (antes da janela dos 30 dias); aqui só vale a regra das conversas (mentorado, coletivo, exclusão à mão).
+   */
+  historical(m: MessageRow): BuiltEvent | null {
+    const chat = this.chat(m.jid)
+    if (!chat) return null
+    return this.build(m, chat, true)
+  }
+
+  private build(m: MessageRow, chat: Chat, historical: boolean): BuiltEvent {
     const repo = this.deps.repo
     let sender: MessageEvent['sender']
     if (m.fromMe) sender = { phone: null, name: null, is_mentor: true }
@@ -293,9 +315,13 @@ export class EventBuilder {
       sent_at: iso(m.ts),
       text: isAudio ? (transcribed ? m.transcript : null) : m.text,
       is_transcription: transcribed,
-      transcription_status: isAudio ? (m.transcriptStatus ?? 'pending') : null,
+      transcription_status: isAudio ? (historical && !transcribed ? 'skipped' : (m.transcriptStatus ?? 'pending')) : null,
       has_media: m.kind !== 'text' && !NOT_MEDIA.has(m.text ?? ''),
       sent_via_sagazap: m.fromMe && repo.copiloto.sentViaApp(m.jid, m.id)
+    }
+    if (historical) {
+      event.historical = true
+      return { id, jid: m.jid, event }
     }
     const media = event.has_media ? this.media(m.id) : null
     if (media) {

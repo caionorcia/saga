@@ -44,6 +44,7 @@ import {
   saveRun,
   savedTsUnit,
   tsForUnit,
+  type GroupHistoryRun,
   type HistoryAnchor
 } from './groupHistory'
 import type { GroupHistoryFetchView } from '../../shared/copiloto'
@@ -673,10 +674,14 @@ export class WhatsAppClient extends EventEmitter {
         await this.learnContacts('history', h.contacts ?? [])
         await this.learnChats('history', h.chats ?? [])
         const onDemand = h.syncType === ON_DEMAND_SYNC
+        // v0.19.0: a resposta é da busca do "Importar histórico" (lido antes de a resposta mudar a busca)
+        const forImport = onDemand && loadRun(this.deps.repo)?.source === 'import'
         const r = await this.ingest(h.messages ?? [])
         if (onDemand) this.onDemandHistory(h.messages ?? [], r.byJid)
-        // v0.8.3: histórico de um vínculo novo (QR) ou pedido ao celular: o serviço segura o envio automático dos follow-ups
-        if (r.inserted > 0 && (onDemand || this.qrThisSocket)) this.emit('history', { inserted: r.inserted, onDemand })
+        // v0.8.3: histórico de um vínculo novo (QR) ou pedido ao celular: o serviço segura o envio automático dos follow-ups.
+        // v0.19.0: a resposta da importação do histórico só segura se trouxe mensagem dos últimos 30 dias (o resto vai ao
+        // Copiloto como `historical`, que não gera follow-up; senão a importação seguraria os automáticos por dias)
+        if (r.inserted > 0 && (onDemand || this.qrThisSocket) && (!forImport || r.recent > 0)) this.emit('history', { inserted: r.inserted, onDemand })
       }
     )
     on('messages.upsert', async (u: { messages: WAMessage[] }) => void (await this.ingest(u.messages ?? [])))
@@ -1240,7 +1245,7 @@ export class WhatsAppClient extends EventEmitter {
    * áudio mais antigo fica como áudio, com "Transcrever" sob pedido na conversa. O lote é gravado numa transação só
    * (primeiro os JIDs são resolvidos, depois tudo é gravado sem `await` no meio) e os avisos saem depois de gravar.
    */
-  private async ingest(messages: WAMessage[]): Promise<{ inserted: number; byJid: Map<string, number> }> {
+  private async ingest(messages: WAMessage[]): Promise<{ inserted: number; byJid: Map<string, number>; recent: number }> {
     const { repo, queue } = this.deps
     const me = this.auth?.state.creds.me as { id?: string; lid?: string } | undefined
     const opts = { ownJid: me?.id, ownLid: me?.lid }
@@ -1297,7 +1302,7 @@ export class WhatsAppClient extends EventEmitter {
       const pushName = n.fromMe || n.isGroup ? null : raw.pushName?.trim() || null
       ready.push({ n, lid, pushName })
     }
-    if (ready.length === 0) return { inserted: 0, byJid: new Map() }
+    if (ready.length === 0) return { inserted: 0, byJid: new Map(), recent: 0 }
     // v0.11.2 (diagnóstico, só contagens): o remetente das mensagens de grupo de outros neste lote
     const fromOthers = ready.filter(({ n }) => n.isGroup && !n.fromMe)
     if (fromOthers.length) {
@@ -1352,7 +1357,8 @@ export class WhatsAppClient extends EventEmitter {
       if (repo.isHidden(a.jid)) continue
       queue.enqueue('download_audio', a.id, { id: a.id, ts: a.ts }, this.priorityFor(a))
     }
-    return { inserted: fresh.length, byJid }
+    // v0.19.0: quantas das novas são dos últimos 30 dias (as que vão ao Copiloto pelo envio de sempre)
+    return { inserted: fresh.length, byJid, recent: fresh.filter((n) => n.ts >= autoSince).length }
   }
 
   /**
@@ -1568,7 +1574,8 @@ export class WhatsAppClient extends EventEmitter {
     const { repo, clock, queue } = this.deps
     const now = clock.now()
     const cur = loadRun(repo)
-    if (cur?.state === 'running') {
+    // v0.19.0: a busca de uma conversa do "Importar histórico" dá lugar à busca manual (a importação espera ela acabar)
+    if (cur?.state === 'running' && cur.source !== 'import') {
       cur.noAnchor = noAnchor
       saveRun(repo, cur)
     } else {
@@ -1579,6 +1586,22 @@ export class WhatsAppClient extends EventEmitter {
     }
     if (loadRun(repo)?.state === 'running') queue.requeue('fetch_history', HISTORY_JOB_KEY, { kind: 'group_history' }, HISTORY_JOB_PRIORITY, { revive: true })
     return runView(repo, now)
+  }
+
+  /**
+   * v0.19.0 (Adendo v3.2): o "Importar histórico (12 meses)" pede ao celular as mensagens de UMA conversa até `target`
+   * (epoch ms), no máximo `maxRequests` pedidos, pelo mesmo job, ritmo e limites da busca manual (20 s entre pedidos, 60
+   * por dia, só com a conexão estável, pausado com "Pausar tudo"). `busy`: a busca manual está em andamento (espera).
+   */
+  startImportHistory(jid: string, target: number, maxRequests: number): 'started' | 'busy' | 'unavailable' {
+    const { repo, clock, queue } = this.deps
+    if (!this.canFetchHistory()) return 'unavailable'
+    const cur = loadRun(repo)
+    if (cur?.state === 'running' && cur.source !== 'import') return 'busy'
+    const run: GroupHistoryRun = { ...newRun(clock.now(), target, [jid], 0), source: 'import', maxPerGroup: maxRequests }
+    saveRun(repo, run)
+    if (run.state === 'running') queue.requeue('fetch_history', HISTORY_JOB_KEY, { kind: 'group_history' }, HISTORY_JOB_PRIORITY, { revive: true })
+    return 'started'
   }
 
   /** A busca pode dar um passo agora? (sem gastar vaga do limitador nem tentativa enquanto não pode) */
@@ -1640,11 +1663,13 @@ export class WhatsAppClient extends EventEmitter {
       const g = run.groups[jid]
       if (!g || g.s !== 'pending') continue
       const anchor: HistoryAnchor | null = g.anchor ?? oldestAnchor(repo, jid)
-      if (!anchor || reachedTarget(anchor.ts, run.target)) {
+      // v0.19.0: a importação do histórico limita os pedidos por conversa (fica com o que chegou)
+      if (!anchor || reachedTarget(anchor.ts, run.target) || (run.maxPerGroup !== undefined && (g.requests ?? 0) >= run.maxPerGroup)) {
         g.s = 'done'
         continue
       }
       g.anchor = anchor
+      if (run.maxPerGroup !== undefined) g.requests = (g.requests ?? 0) + 1
       const unit = savedTsUnit(repo) ?? g.nextUnit ?? 'ms'
       run.pending = { jid, anchorId: anchor.id, at: now, unit }
       run.requests++

@@ -12,7 +12,7 @@ import { BACKUP_PASSWORD_MAX, BACKUP_PASSWORD_MIN } from '../shared/backup'
 import { DRAFT_ID_RE, SEND_LIMITS } from '../shared/send'
 import { isValidSchedule } from '../shared/sendHours'
 import { isValidAutoPerDay, isValidSendBreaks } from '../shared/sendBreaks'
-import { CAMPAIGN_LIMITS, CONVO_LIMITS, COPILOTO_URL_MAX, FOLLOWUP_LIMITS, type CampaignAction, type ConvoAction } from '../shared/copiloto'
+import { CAMPAIGN_LIMITS, CONVO_LIMITS, COPILOTO_URL_MAX, FOLLOWUP_LIMITS, HISTORY_IMPORT_ACTIONS, type CampaignAction, type ConvoAction } from '../shared/copiloto'
 import { isMembershipKey, isTeamKey } from '../shared/membership'
 
 export interface AppOrigin {
@@ -373,6 +373,7 @@ const RULES: Record<InvokeMethod, (a: unknown[]) => boolean> = {
   copilotoTest: (a) => a.length === 0,
   copilotoRepairGroups: (a) => a.length === 0,
   copilotoFetchGroupHistory: (a) => a.length === 0,
+  copilotoHistoryImport: (a) => a.length === 1 && isStr(a[0]) && HISTORY_IMPORT_ACTIONS.has(a[0]),
   copilotoMembershipGroups: (a) => a.length === 0,
   copilotoSetMembershipGroup: (a) => a.length === 2 && isMembershipKey(a[0]) && (a[1] === null || (isStr(a[1]) && /^[0-9-]{5,40}@g\.us$/.test(a[1]))),
   copilotoCheckMembership: (a) => a.length === 0,

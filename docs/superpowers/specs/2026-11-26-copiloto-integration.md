@@ -1043,3 +1043,106 @@ Sem mudança no contrato com o Copiloto (nenhuma ação nova nem campo novo no w
   validados no guarda do IPC e no `SettingsStore` (inteiros, faixas, mínimo ≤ máximo; o resto é recusado sem gravar
   nada) e incluídos na cópia de segurança.
 - **Registro.** `send_break`: só quantos envios seguidos e a duração em segundos; nunca texto, telefone ou nome.
+
+# Adendo v3.2 — importar histórico (contrato v1.8), SagaZap 0.19.0
+
+Proposta aprovada pelo dono (contrato v1.8); o lado do Copiloto será adaptado pela equipe dele. Até lá, o Copiloto
+recusa o campo novo e o SagaZap só pausa a importação (o envio de sempre não muda).
+
+## O que muda no webhook
+Nenhuma ação nova. O mesmo `POST {version: 1, events: [...]}` de sempre leva, além dos eventos ao vivo, eventos `message`
+do **histórico importado**, com duas diferenças:
+
+- `historical: true` (só nesses eventos; nos de sempre o campo **não existe**);
+- `transcription_status` ganha o valor `"skipped"`: áudio antigo sem transcrição guardada no SagaZap (ele não transcreve
+  áudios antigos). Nesse caso `text: null` e `is_transcription: false`. Áudio que já tinha transcrição guardada vai como
+  hoje (`text` = transcrição, `is_transcription: true`, `transcription_status: "done"`).
+
+Todo o resto é idêntico ao evento `message` de hoje: o **mesmo `id`** (`"sz1:m:" + sha256hex(jid + "|" + waMessageId)`
+truncado), o mesmo `chat` (individual, grupo de mentorado com `phones` dos mentorados, ou coletivo com `phones: []` e
+`collective`), o mesmo `sender` (mentorado → telefone + nome; equipe → telefone + nome + `is_mentor: true`; qualquer
+outra pessoa → só o nome, nunca o telefone), `direction`, `message_type`, `sent_at`, `has_media`, `sent_via_sagazap`.
+**Sem `media`**: anexos antigos não são baixados (`has_media: true` + `message_type` dizem que havia um anexo).
+
+```json
+{ "version": 1, "events": [
+  { "type": "message", "id": "sz1:m:0f3c…(40 hex)",
+    "chat": { "key": "<64 hex>", "kind": "individual", "name": "Nome do mentorado", "phones": ["5547999998888"] },
+    "direction": "inbound",
+    "sender": { "phone": "5547999998888", "name": "Nome do mentorado", "is_mentor": false },
+    "message_type": "audio", "sent_at": "2026-03-14T18:22:05.000Z",
+    "text": null, "is_transcription": false, "transcription_status": "skipped",
+    "has_media": true, "sent_via_sagazap": false,
+    "historical": true },
+  { "type": "message", "id": "sz1:m:9a1b…(40 hex)",
+    "chat": { "key": "<64 hex>", "kind": "group", "name": "Nome do grupo", "phones": [], "collective": "comunidade_saga" },
+    "direction": "inbound",
+    "sender": { "phone": null, "name": "Pessoa de fora", "is_mentor": false },
+    "message_type": "text", "sent_at": "2026-02-02T11:40:00.000Z",
+    "text": "texto da mensagem", "is_transcription": false, "transcription_status": null,
+    "has_media": false, "sent_via_sagazap": false,
+    "historical": true }
+] }
+```
+
+## O que o Copiloto precisa fazer
+1. **Aceitar** `historical: true` e `transcription_status: "skipped"` (hoje um campo/valor desconhecido pode dar `400` ou
+   `invalid`). Responder como sempre: `200 {results: [{id, status}]}`, `stored`/`updated`/`duplicate`/`skipped_*`.
+2. **Upsert pelo `id`**, como hoje: o mesmo id pode chegar de novo ("Importar de novo", ou o último lote repetido depois
+   de um reinício) e não pode duplicar. Se o id já existe como mensagem ao vivo, não rebaixar nada (pode só ignorar o
+   `historical`).
+3. Para mensagens com `historical: true`: **não** criar alertas, pendências ("Para responder"), respostas/follow-ups,
+   campanhas nem rodar IA/análise/resumo; não disparar notificações nem o Realtime da caixa de entrada como "mensagem
+   nova". Só guardar (para a linha do tempo, a pesquisa e o contexto).
+4. **Volume:** até 12 meses de ~250 conversas (dezenas de milhares de mensagens), em lotes de até 100 eventos, uma
+   requisição por vez, com ≥ 5 s entre lotes do histórico e uma pausa de 20–60 s entre conversas. Gravar em lote (um
+   `upsert` por requisição, não um por evento) e manter cada requisição bem abaixo do `statement_timeout` (o incidente de
+   antes). Se precisar de fôlego: `429`/`503` fazem o SagaZap esperar (1 → 30 min, crescente) sem perder nada.
+5. Enquanto não aceitar: `400` (lote inteiro) ou `invalid` em todos os eventos de um lote do histórico → o SagaZap
+   **pausa** a importação com "O Copiloto ainda não aceita o histórico — tente de novo depois" (não insiste) e o mentor
+   clica em **Continuar** depois. O envio ao vivo segue normal.
+
+## Implementação no SagaZap (v0.19.0)
+- **Botão.** Configurações › Copiloto da Saga › **Importar histórico (12 meses)** (só com o Copiloto ligado). Importando:
+  "Importando 37 de 242 conversas" + **Pausar**; pausada: **Continuar**; no fim: "Histórico importado: N conversas, M
+  mensagens, a mais antiga de DD/MM/AAAA" + **Importar de novo** (com confirmação; seguro porque os ids se repetem).
+  IPC novo `copilotoHistoryImport(action)` com `action` ∈ `start | pause | resume | restart` (o guarda recusa o resto).
+  `CopilotoStatus.historyImport` traz só contagens e datas (`state`, `pausedBy`, `wait`, `phase`, `total`, `done`,
+  `messages`, `oldestTs`, `cutoff`, `startedAt`, `finishedAt`).
+- **Escopo.** As conversas que já vão ao Copiloto e têm mensagem guardada: individuais de mentorados, grupos de mentorados
+  e os 8 coletivos (4 da mentoria + 4 da equipe), pelo mesmo `EventBuilder` (exclusão à mão vence; regra do remetente da
+  v1.5). Ordem: individuais, grupos, coletivos; em cada parte, a conversa mais recente primeiro. Uma conversa que deixa de
+  ir ao Copiloto durante a importação é pulada.
+- **Período.** [limite, começo da janela) com os dois fixos no início: limite = 12 meses antes (calendário local), janela
+  = 30 dias antes. O que é mais novo já vai pelo envio de sempre. A mensagem que o envio de sempre já manda (a mais
+  recente de um grupo parado, exceção do contrato v1.3) não vai de novo como histórico.
+- **Celular.** Para cada conversa, se a mais antiga guardada não chega ao limite (margem de 1 h) e o celular ainda não
+  disse que não tem mais: pede as anteriores pelo job `fetch_history` (busca de UMA conversa, `source: "import"`, até o
+  limite, no máximo 10 pedidos de 50), com o ritmo e os limites da busca no celular (20 s entre pedidos, 60 por dia, só
+  com a conexão estável há 1 min, parado com "Pausar tudo"). A busca manual ("Buscar no celular…") tem prioridade: a
+  importação espera. O celular sem responder em 3 conversas seguidas → a importação pausa ("O celular não respondeu…").
+  O que chega entra pela ingestão de sempre: mensagem com mais de 30 dias não baixa áudio, não vira alerta, "Para
+  responder", IA nem evento ao vivo. A resposta do celular a uma busca da importação só segura os follow-ups automáticos
+  por 24 h (a regra da v0.8.3) se trouxer mensagem dos últimos 30 dias; senão a importação seguraria os automáticos por
+  dias. A linha da busca manual não mostra a busca da importação (o progresso aparece na linha da importação).
+- **Envio.** Na volta do envio de sempre, por último: só sem nenhum evento ao vivo pendente nem mudança anotada; uma
+  requisição por vez (2 s de sempre + 5 s entre lotes do histórico), até 100 eventos / 512 KB, uma conversa por lote. Os
+  lotes são montados na hora a partir das mensagens guardadas (não passam pela fila `copiloto_outbox`: a fila de sempre e
+  o "Pendentes" não incham). 200 → avança o cursor (`invalid` avulsos só contados); 400 ou lote todo `invalid` → pausa
+  (`pausedBy: "server"`); 401 → para tudo (como sempre); 413 → lote menor; 429/5xx/rede → espera crescente 1 → 30 min.
+  Nunca `reply_state`, alertas, resumos, anexos (`media_upload_url`), transcrição nem efeito em follow-ups, conversas ou
+  pesquisas.
+- **Espera.** Só anda com o Copiloto ligado (código aceito), a lista de mentorados recebida, o WhatsApp conectado há 1
+  min, sem "Pausar tudo" e sem o freio do WhatsApp (o mesmo das campanhas automáticas). A tela mostra o motivo.
+- **Progresso gravado** em `settings` (`copiloto.historyImport`, JSON): limite, janela, a lista das conversas e a ordem, a
+  conversa atual e a fase (celular/envio), o cursor (horário + posição) da última mensagem aceita, as conversas concluídas
+  (com quantas mensagens cada), mensagens aceitas, a mais antiga, recusas `invalid` e a próxima hora. Reiniciar, fechar ou
+  travar continua dali (no pior caso, o último lote vai de novo, com os mesmos ids). Desligar a integração apaga o
+  progresso. Sem migração de banco (o schema continua v34).
+- **Registro.** `copiloto_history`: só contagens e status (conversas, mensagens, status HTTP); nunca texto, nomes,
+  telefones, JIDs, o endereço ou o código.
+- **Duração.** Dominada pelos pedidos ao celular (60 por dia). Uma conversa não pede nada ao celular quando o que está
+  guardado já chega a 12 meses ou quando a busca manual já foi até o fim dela; aí ~250 conversas levam algumas horas
+  (lotes de ~7 s; pausas de 20–60 s só nas conversas que pediram ao celular ou mandaram algo). Uma conversa que começou
+  há menos de 12 meses pede pelo menos uma vez (o celular responde "nada antes" e ela fica marcada). Com 1 a 3 pedidos
+  por conversa: ~250 a 750 pedidos → ~4 a 13 dias; o pior caso (10 pedidos em todas) passaria de um mês.

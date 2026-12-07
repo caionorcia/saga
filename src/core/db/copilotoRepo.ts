@@ -507,6 +507,34 @@ export class CopilotoRepo {
     ).n
   }
 
+  // --- histórico importado (v0.19.0, Adendo v3.2) ---
+
+  /**
+   * As mensagens da conversa com horário em [from, to), em ordem (horário, ordem de chegada), depois do cursor (a última
+   * já enviada). Só ids, horários e a posição: o evento é montado pela mensagem inteira.
+   */
+  historyPage(jid: string, from: number, to: number, after: { ts: number; row: number } | null, limit: number): Array<{ id: string; ts: number; row: number }> {
+    const a = after ?? { ts: -Infinity, row: -1 }
+    return (
+      this.db
+        .prepare(
+          `SELECT id, ts, rowid AS row FROM messages
+            WHERE jid = ?1 AND ts >= ?2 AND ts < ?3 AND (ts > ?4 OR (ts = ?4 AND rowid > ?5))
+            ORDER BY ts, rowid LIMIT ?6`
+        )
+        .all(jid, from, to, Number.isFinite(a.ts) ? a.ts : -1e15, a.row, limit) as Row[]
+    ).map((r) => ({ id: r.id as string, ts: r.ts as number, row: r.row as number }))
+  }
+
+  /** A mensagem mais recente (epoch ms) de cada conversa da lista (sem mensagem: fora do mapa). */
+  lastTsOf(jids: ReadonlyArray<string>): Map<string, number> {
+    if (jids.length === 0) return new Map()
+    const rows = this.db
+      .prepare('SELECT jid, MAX(ts) AS t FROM messages WHERE jid IN (SELECT value FROM json_each(?)) GROUP BY jid')
+      .all(JSON.stringify(jids)) as Row[]
+    return new Map(rows.map((r) => [r.jid as string, r.t as number]))
+  }
+
   private tx(fn: () => void): void {
     if (this.db.isTransaction) {
       fn()

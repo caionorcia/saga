@@ -452,6 +452,33 @@ enviadas ao Copiloto** mostra até onde o Copiloto já tem. Há dois jeitos de t
   hoje** mostra só a contagem (o que foi procurado não fica registrado).
 - O caminho mais rápido para trazer o histórico antigo continua sendo **vincular o aparelho de novo** (jeito 2 acima).
 
+#### Importar histórico dos últimos 12 meses (versão 0.19.0)
+
+Normalmente o Copiloto recebe só os **últimos 30 dias**. O botão **Importar histórico (12 meses)**, em
+**Configurações › Copiloto da Saga**, manda também as mensagens de até **12 meses atrás** (ou desde o começo da conversa),
+uma vez só, quando você quiser.
+
+- **O que vai:** as conversas que já vão ao Copiloto: as dos mentorados, os grupos com mentorados e os grupos da mentoria
+  e da equipe. Os grupos que você tirou do Copiloto ficam de fora. As regras de sempre continuam: de quem não é mentorado
+  nem da equipe vai só o nome, nunca o número.
+- **Como anda:** uma conversa por vez. Se este computador ainda não tem as mensagens de 12 meses atrás daquela conversa,
+  o SagaZap pede ao seu celular as mais antigas (o mesmo pedido da "Buscar no celular": um a cada 20 segundos, no máximo
+  60 por dia, até 10 por conversa). Depois manda ao Copiloto em pacotes pequenos e faz uma pausa de 20 a 60 segundos antes
+  da próxima conversa. **Pode levar alguns dias** (o limite de 60 pedidos por dia ao celular é o que mais pesa). As
+  mensagens novas continuam indo na hora, antes do histórico.
+- **O que não vai:** fotos, vídeos e documentos antigos não são baixados (o Copiloto só fica sabendo que havia um
+  anexo) e áudios antigos não são transcritos (vão como "áudio sem transcrição"; os que você já transcreveu vão com o
+  texto). O histórico não cria alertas, "Para responder" nem resumos, aqui nem no Copiloto.
+- **Precisa:** o Copiloto ligado e o WhatsApp conectado, com o celular ligado e com internet. Se não der para andar
+  agora, a linha diz o motivo (WhatsApp desconectado, **Pausar tudo** ligado, freio do WhatsApp, busca no celular em
+  andamento) e a importação espera sozinha.
+- **Na tela:** enquanto importa, **Importando 37 de 242 conversas** e o botão **Pausar**; pausada, **Continuar**. Se
+  fechar o SagaZap ou o computador desligar, continua de onde parou. No fim: **Histórico importado: N conversas, M
+  mensagens, a mais antiga de DD/MM/AAAA**. **Importar de novo** pede confirmação: nada duplica no Copiloto, mas leva o
+  mesmo tempo.
+- Se aparecer **O Copiloto ainda não aceita o histórico — tente de novo depois**, o Copiloto ainda não foi atualizado
+  para receber o histórico. Nada se perde: quando a equipe do Copiloto avisar, clique em **Continuar**.
+
 ### Mensagens do Copiloto (versão 0.7.0)
 
 Com o Copiloto da Saga ligado, a equipe pode escrever no Copiloto uma mensagem para um mentorado (ou um grupo). O SagaZap busca essas mensagens a cada 30 segundos (versão 0.16.0; antes, a cada 5 minutos):

@@ -44,6 +44,8 @@ import { mayHaveOlder, runView, localDayStart as localDay } from '../wa/groupHis
 import { COPILOTO_SEARCH_LIMITS, parseSearchPending, runCopilotoSearch } from './search'
 import { GroupMembership } from './membership'
 import { CAMPAIGN_AUTO_KEYS } from './campaignAuto'
+import { HistoryImport } from './historyImport'
+import { HISTORY_IMPORT_TEXT, type HistoryImportAction, type HistoryImportWait } from '../../shared/copiloto'
 import type { SendSchedule } from '../../shared/sendHours'
 
 export const COPILOTO_LIMITS = {
@@ -198,6 +200,13 @@ export interface CopilotoSyncDeps {
   mediaDir?: string
   /** v0.16.0: pede o download de um anexo pela fila do WhatsApp (job `download_media`, limitador próprio) */
   requestMediaDownload?: (msgId: string, ts: number) => void
+  /**
+   * v0.19.0 (Adendo v3.2): por que o "Importar histórico (12 meses)" não pode andar agora (WhatsApp desconectado, "Pausar
+   * tudo", freio); null/ausente = pode
+   */
+  historyGate?: () => HistoryImportWait | null
+  /** v0.19.0: pede ao celular as mensagens anteriores de uma conversa até `target` (job `fetch_history`) */
+  requestPhoneHistory?: (jid: string, target: number, maxRequests: number) => 'started' | 'busy' | 'unavailable'
 }
 
 /** v0.8.1: o que o reenvio do histórico dos grupos pôs na fila (só contagens). */
@@ -281,6 +290,8 @@ export class CopilotoSync {
   private mediaUnsupported = 0
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria */
   readonly membership: GroupMembership
+  /** v0.19.0 (Adendo v3.2): o "Importar histórico (12 meses)" */
+  readonly history: HistoryImport
 
   constructor(private readonly deps: CopilotoSyncDeps) {
     this.repo = deps.repo
@@ -293,6 +304,27 @@ export class CopilotoSync {
       ...(deps.schedule ? { schedule: deps.schedule } : {}),
       ...(deps.pnForLid ? { pnForLid: deps.pnForLid } : {}),
       ...(deps.requestGroupMeta ? { requestMeta: deps.requestGroupMeta } : {}),
+      diag: (k, d) => this.diag(k, d)
+    })
+    this.history = new HistoryImport({
+      repo: deps.repo,
+      clock: deps.clock,
+      rng: deps.rng ?? Math.random,
+      builder: () => {
+        const set = this.rosterSet()
+        return set ? this.builder(set) : null
+      },
+      post: async (body) => {
+        const url = this.url()
+        const code = this.code()
+        if (!url || !code) return { kind: 'network' as const }
+        const r = await this.post(url, code, body)
+        this.nextRequestAt = this.deps.clock.now() + COPILOTO_LIMITS.gapMs
+        return r
+      },
+      authFailed: () => this.authFailed('histórico'),
+      gate: () => this.deps.historyGate?.() ?? null,
+      ...(deps.requestPhoneHistory ? { requestPhone: deps.requestPhoneHistory } : {}),
       diag: (k, d) => this.diag(k, d)
     })
   }
@@ -554,8 +586,33 @@ export class CopilotoSync {
       membership: this.membership.view(),
       team: this.membership.teamView(this.excludedGroups()),
       media: this.repo.copiloto.mediaCounts(localDay(this.deps.clock.now())),
-      collectiveMessages: this.repo.copiloto.doneMessagesIn([...this.collectiveMap().keys()])
+      collectiveMessages: this.repo.copiloto.doneMessagesIn([...this.collectiveMap().keys()]),
+      historyImport: this.historyImportView()
     }
+  }
+
+  /** v0.19.0: o progresso da importação; parada porque o envio ao Copiloto não funciona: diz isso. */
+  private historyImportView(): ReturnType<HistoryImport['view']> {
+    const v = this.history.view()
+    if (v.state === 'running' && !this.healthy()) return { ...v, wait: 'copiloto' }
+    if (v.state === 'running' && !v.wait && !this.rosterSet()) return { ...v, wait: 'roster' }
+    return v
+  }
+
+  /**
+   * v0.19.0 (Adendo v3.2): os botões do "Importar histórico (12 meses)". Só com o envio ao Copiloto ligado (pausar vale
+   * sempre) e, para começar, com a lista de mentorados já recebida.
+   */
+  historyImportAction(action: HistoryImportAction): CopilotoRepairResult {
+    const enabled = this.enabled() && this.repo.getSetting(K.authFailed) !== '1'
+    if ((action === 'start' || action === 'restart') && enabled && !this.rosterSet()) {
+      this.kick()
+      return { ok: false, message: HISTORY_IMPORT_TEXT.noRoster }
+    }
+    const refused = this.history.act(action, enabled)
+    if (refused) return { ok: false, message: refused }
+    if (this.enabled()) this.kick()
+    return { ok: true, status: this.status() }
   }
 
   /**
@@ -794,6 +851,7 @@ export class CopilotoSync {
       this.repo.followups.clearAll()
       this.repo.convos.clearAll()
       this.repo.campaigns.clearAll()
+      this.history.clear()
       this.deps.onFollowups?.()
       this.repo.deleteSetting(K.roster)
       this.refreshTeam()
@@ -1020,6 +1078,13 @@ export class CopilotoSync {
       if (this.repo.getSetting(K.authFailed) === '1') return null
       return COPILOTO_LIMITS.gapMs
     }
+    // v0.19.0 (Adendo v3.2): o histórico importado, por último (nenhum evento ao vivo esperando na fila)
+    const liveBusy = this.repo.copiloto.pendingCount() > 0 || this.repo.copiloto.dirtyCount() > 0
+    const hist = await this.history.step(now, wait, liveBusy)
+    if (hist !== undefined) {
+      if (this.repo.getSetting(K.authFailed) === '1') return null
+      return hist === null ? null : Math.max(hist, this.nextRequestAt - this.deps.clock.now(), COPILOTO_LIMITS.gapMs)
+    }
     const next = this.repo.copiloto.nextDueAt()
     const nextReport = this.repo.followups.nextReportAt()
     const nextConvo = this.repo.convos.nextReportAt()
@@ -1032,7 +1097,8 @@ export class CopilotoSync {
       this.nextSearchOutAt(),
       this.membership.nextAt(now) ?? Infinity,
       Math.max(this.repo.copiloto.mediaNextUploadAt() ?? Infinity, this.mediaPausedUntil),
-      this.followupMediaNextAt()
+      this.followupMediaNextAt(),
+      this.history.nextAt() ?? Infinity
     )
     return Math.min(COPILOTO_LIMITS.idleMs, Math.max(nextAt - now, COPILOTO_LIMITS.gapMs))
   }

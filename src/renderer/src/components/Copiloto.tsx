@@ -5,6 +5,7 @@ import { formatDay, formatTime } from '../format'
 import { Group, Info } from './SettingsParts'
 import { MentorGroups, TeamGroups } from './MentorGroups'
 import { ExcludedGroups } from './ExcludedGroups'
+import { HistoryImportPanel } from './HistoryImport'
 
 const when = (ts: number) => `${formatDay(ts)}, ${formatTime(ts)}`
 const POLL_MS = 5_000
@@ -335,10 +336,12 @@ export function CopilotoSection() {
             Para as conversas e os grupos dos mentorados que já têm alguma mensagem aqui, o SagaZap pede ao seu celular as
             mensagens anteriores, até o celular não ter mais: um pedido a cada 20 segundos, no máximo 60 por dia, só com o
             WhatsApp conectado. O celular precisa estar ligado e com internet. Nada é enviado a ninguém. O histórico antigo
-            fica só neste computador (o Copiloto recebe só os últimos 30 dias e pode pesquisar o resto). Vincular o aparelho
+            fica só neste computador (o Copiloto recebe só os últimos 30 dias e pode pesquisar o resto), a não ser que você use o
+            "Importar histórico (12 meses)" logo abaixo. Vincular o aparelho
             de novo é o caminho mais rápido (veja o guia).
           </Info>
         )}
+        {st.enabled && st.historyImport && <HistoryImportPanel view={st.historyImport} onStatus={setSt} />}
         <p className={`s-msg ${msg?.bad ? 'field-error small' : 'ok-text small'}`} role="status" aria-live="polite">
           {msg?.text ?? ' '}
         </p>

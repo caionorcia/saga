@@ -230,6 +230,7 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
     copilotoTest: () => service.copilotoTest(),
     copilotoRepairGroups: () => service.copilotoRepairGroups(),
     copilotoFetchGroupHistory: () => service.copilotoFetchGroupHistory(),
+    copilotoHistoryImport: (action) => service.copilotoHistoryImport(action),
     copilotoMembershipGroups: () => service.copilotoMembershipGroups(),
     copilotoSetMembershipGroup: (key, jid) => service.copilotoSetMembershipGroup(key, jid === null ? null : String(jid)),
     copilotoCheckMembership: () => service.copilotoCheckMembership(),

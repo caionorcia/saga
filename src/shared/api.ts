@@ -21,7 +21,7 @@ import type {
 import type { PrepareSendInput, PrepareSendResult, SendAvulsaInput, SendKind, SendOptions, SendPreview, SendReplyInput, SendReplyResult, SendStatus, SendView } from './send'
 import type { SendHoursInfo, SendSchedule } from './sendHours'
 import type { MembershipCheckResult, MembershipGroupOption, MembershipKey, MembershipView } from './membership'
-import type { CopilotoCodeResult, CopilotoPatch, CopilotoRepairResult, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView, CampaignAction, CampaignActionResult, CampaignView, CampaignBrake } from './copiloto'
+import type { CopilotoCodeResult, CopilotoPatch, CopilotoRepairResult, HistoryImportAction, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView, CampaignAction, CampaignActionResult, CampaignView, CampaignBrake } from './copiloto'
 import type { AlertQuality, ExportFeedbackOptions, ExportFeedbackResult, RateReason, ReplyDecision, ReplyReason } from './feedback'
 
 export type { ConnState, QueueStats, Provider, TranscriberKind, KeyKind, ContactKind, AlertKind, ThemePref }
@@ -388,6 +388,11 @@ export interface SagaApi {
    * ter mais. Só leitura
    */
   copilotoFetchGroupHistory(): Promise<CopilotoRepairResult>
+  /**
+   * v0.19.0 (Adendo v3.2): "Importar histórico (12 meses)": `start` (nunca rodou ou terminou), `pause`, `resume`
+   * (continuar) e `restart` ("Importar de novo", depois de confirmar). Uma conversa por vez, devagar, no fundo
+   */
+  copilotoHistoryImport(action: HistoryImportAction): Promise<CopilotoRepairResult>
   /** v0.11.0 (Adendo v1.4): os grupos e comunidades de que a conta participa, por nome (para escolher os da mentoria) */
   copilotoMembershipGroups(): Promise<MembershipGroupOption[]>
   /** v0.11.0: o grupo de uma marca da conferência (null = "Não conferir"), guardado pelo JID */
@@ -491,6 +496,7 @@ export const INVOKE_METHODS = [
   'copilotoTest',
   'copilotoRepairGroups',
   'copilotoFetchGroupHistory',
+  'copilotoHistoryImport',
   'copilotoMembershipGroups',
   'copilotoSetMembershipGroup',
   'copilotoCheckMembership',

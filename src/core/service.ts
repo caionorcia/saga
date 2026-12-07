@@ -67,6 +67,8 @@ import {
   type CopilotoSaveResult,
   type CopilotoStatus,
   type CopilotoRepairResult,
+  type HistoryImportAction,
+  type HistoryImportWait,
   type CopilotoTestResult,
   type FollowupOpenResult,
   type FollowupView,
@@ -152,6 +154,8 @@ export interface WaClientLike {
   canFetchHistory?(): boolean
   /** v0.8.3: "Buscar no celular o histórico dos grupos" para estes grupos (pela fila, só leitura) */
   startGroupHistory?(jids: string[], noAnchor: number): unknown
+  /** v0.19.0 (Adendo v3.2): o "Importar histórico" pede ao celular as anteriores de UMA conversa (mesmo job e limites) */
+  startImportHistory?(jid: string, target: number, maxRequests: number): 'started' | 'busy' | 'unavailable'
   /** v0.10.0: o mentor está entre os participantes conhecidos do grupo (null = não se sabe) */
   isSelfInGroup?(groupJid: string): boolean | null
   /** v0.11.0: a consulta só deste grupo (participantes), pela fila, nos limites de sempre */
@@ -427,7 +431,11 @@ export class SagaService extends EventEmitter {
       onTeamChanged: () => this.markContacts(),
       // v0.16.0 (Adendo v3.0): os anexos baixam pela fila do WhatsApp (ritmo e tetos próprios); os do avulso vêm por HTTPS
       mediaDir: opts.paths.mediaDir,
-      requestMediaDownload: (msgId, ts) => this.queue.enqueue('download_media', `media:${msgId}`, { id: msgId, ts }, 0)
+      requestMediaDownload: (msgId, ts) => this.queue.enqueue('download_media', `media:${msgId}`, { id: msgId, ts }, 0),
+      // v0.19.0 (Adendo v3.2): o "Importar histórico (12 meses)" só anda com o WhatsApp de pé, sem "Pausar tudo" e sem o
+      // freio; os pedidos ao celular vão pelo job `fetch_history` (mesmo ritmo e limites da busca no celular)
+      historyGate: () => this.historyImportGate(),
+      requestPhoneHistory: (jid, target, max) => this.wa?.startImportHistory?.(jid, target, max) ?? 'unavailable'
     })
 
     this.autoFollowups = new FollowupAutoSender({
@@ -2543,6 +2551,21 @@ export class SagaService extends EventEmitter {
     this.wa.startGroupHistory(c.jids, c.noAnchor)
     this.markState()
     return { ok: true, status: this.copiloto.status() }
+  }
+
+  /** v0.19.0: o "Importar histórico (12 meses)": começar, pausar, continuar, importar de novo. */
+  async copilotoHistoryImport(action: HistoryImportAction): Promise<CopilotoRepairResult> {
+    const r = this.copiloto.historyImportAction(action)
+    this.markState()
+    return r
+  }
+
+  /** v0.19.0: por que a importação do histórico espera agora (null = pode andar). */
+  private historyImportGate(): HistoryImportWait | null {
+    if (this.persistedStop || this.queue.isPaused()) return 'paused_all'
+    if (this.wa.getStatus() !== 'open' || this.connOpenSince === null || this.clock.now() - this.connOpenSince < 60_000) return 'whatsapp'
+    if (this.autoCampaigns?.brake()) return 'brake'
+    return null
   }
 
   /**

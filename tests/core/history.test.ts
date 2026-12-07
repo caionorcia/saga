@@ -175,6 +175,37 @@ describe('SagaService: histórico completo (v0.9.0)', () => {
     expect(llm.calls).toBe(0)
   })
 
+  it('v0.19.0: o histórico pedido ao celular (ON_DEMAND, importar histórico) também não gera alerta, IA, download nem transcrição', async () => {
+    settings.save({ groqKey: GROQ_KEY })
+    await open()
+    repo.upsertContact({ jid: BIA })
+    repo.insertMessage({ id: 'b1', jid: BIA, fromMe: true, ts: NOW - 1000, kind: 'text', text: 'oi', mediaKeyJson: null, durationSec: null })
+    await emit('messaging-history.set', {
+      syncType: 6,
+      chats: [],
+      contacts: [],
+      messages: [wamsg({ id: 'od-velha', ts: NOW - 300 * DAY, text: 'urgente!!' }), wamsg({ id: 'od-audio', ts: NOW - 200 * DAY, audio: 20 })]
+    })
+    expect(repo.messageCount(JID)).toBe(2)
+    const jobs = [...repo.listJobs('pending'), ...repo.listJobs('running')]
+    expect(jobs.filter((j) => j.type === 'download_audio' || j.type === 'download_media' || j.type === 'transcribe' || j.type === 'classify')).toEqual([])
+    expect((await service.listContacts(false)).find((c) => c.jid === JID)).toMatchObject({ awaitingReply: false, alerts: [] })
+    expect(llm.calls).toBe(0)
+  })
+
+  it('v0.19.0: a importação do histórico espera o WhatsApp de pé, o "Pausar tudo"; sem o Copiloto ligado não começa', async () => {
+    const gate = () => (service as any).historyImportGate()
+    expect(await service.copilotoHistoryImport('start')).toEqual({ ok: false, message: 'Ligue o envio para o Copiloto antes de importar o histórico.' })
+    await open()
+    expect(gate()).toBe('whatsapp')
+    clock.advance(61_000)
+    expect(gate()).toBeNull()
+    await service.pauseAll()
+    expect(gate()).toBe('paused_all')
+    await service.resumeAll()
+    expect(gate()).toBeNull()
+  })
+
   it('mensagem recente segue como antes (alerta/IA/download) mesmo com histórico antigo na mesma conversa', async () => {
     settings.save({ groqKey: GROQ_KEY })
     await open()

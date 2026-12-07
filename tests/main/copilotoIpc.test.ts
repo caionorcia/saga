@@ -28,6 +28,15 @@ describe('IPC do Copiloto: argumentos', () => {
     }
   })
 
+  it('v0.19.0 importar histórico: só uma das 4 ações', () => {
+    for (const a of ['start', 'pause', 'resume', 'restart']) ok('copilotoHistoryImport', a)
+    bad('copilotoHistoryImport')
+    bad('copilotoHistoryImport', 'apagar')
+    bad('copilotoHistoryImport', 'start', 'x')
+    bad('copilotoHistoryImport', { action: 'start' })
+    bad('copilotoHistoryImport', null)
+  })
+
   it('v0.11.0 grupos da mentoria: chave do contrato e JID de grupo (ou null); listar e conferir sem argumentos', () => {
     ok('copilotoMembershipGroups')
     bad('copilotoMembershipGroups', 'x')
@@ -80,6 +89,7 @@ describe('IPC do Copiloto: ligação com o serviço', () => {
       copilotoTest: vi.fn(async () => ({ ok: true, phones: 2, chats: 1 })),
       copilotoRepairGroups: vi.fn(async () => ({ ok: true, status: { enabled: true } })),
       copilotoFetchGroupHistory: vi.fn(async () => ({ ok: true, status: { enabled: true } })),
+      copilotoHistoryImport: vi.fn(async () => ({ ok: true, status: { enabled: true } })),
       copilotoSetMembershipGroup: vi.fn(async () => ({ slots: [] })),
       onState: vi.fn(() => () => {}),
       onContactsChanged: vi.fn(() => () => {}),
@@ -109,6 +119,10 @@ describe('IPC do Copiloto: ligação com o serviço', () => {
     await expect(call('copilotoRepairGroups', 'https://evil.example/')).rejects.toThrow(/origem não confiável/)
     expect(await call('copilotoFetchGroupHistory', APP)).toEqual({ ok: true, status: { enabled: true } })
     await expect(call('copilotoFetchGroupHistory', 'https://evil.example/')).rejects.toThrow(/origem não confiável/)
+    expect(await call('copilotoHistoryImport', APP, 'pause')).toEqual({ ok: true, status: { enabled: true } })
+    expect(service.copilotoHistoryImport).toHaveBeenCalledWith('pause')
+    await expect(call('copilotoHistoryImport', APP, 'drop')).rejects.toThrow(/argumentos inválidos/)
+    await expect(call('copilotoHistoryImport', 'https://evil.example/', 'start')).rejects.toThrow(/origem não confiável/)
     await call('copilotoSetMembershipGroup', APP, 'grupo_avisos', '120363050000000002@g.us')
     expect(service.copilotoSetMembershipGroup).toHaveBeenCalledWith('grupo_avisos', '120363050000000002@g.us')
     await expect(call('copilotoSetMembershipGroup', 'https://evil.example/', 'grupo_avisos', null)).rejects.toThrow(/origem não confiável/)

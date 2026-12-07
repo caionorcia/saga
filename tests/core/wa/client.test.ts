@@ -1600,6 +1600,48 @@ describe('WhatsAppClient', () => {
         expect(calls()).toHaveLength(1)
       })
 
+      it('v0.19.0 importar histórico: uma conversa até o limite, no máximo N pedidos; a busca manual tem prioridade', async () => {
+        const target = NOW - 365 * DAY
+        const history: unknown[] = []
+        client.on('history', (h: unknown) => history.push(h))
+        expect(client.startImportHistory(GRP, target, 2)).toBe('started')
+        expect(run()).toMatchObject({ source: 'import', maxPerGroup: 2, target, order: [GRP] })
+        // a tela da busca manual não mostra a da importação
+        expect(runView(repo, clock.now())).toBeNull()
+        await advance(61_000)
+        await queue.tick()
+        expect(calls()).toEqual([[50, { remoteJid: GRP, id: 'g1', fromMe: false, participant: JID2 }, NOW - 2 * DAY]])
+        await emit('messaging-history.set', { syncType: ON_DEMAND, chats: [], contacts: [], messages: [wamsg({ id: 'i1', jid: GRP, participant: JID2, ts: NOW - 40 * DAY })] })
+        await advance(21_000)
+        await queue.tick()
+        expect(calls()[1][1].id).toBe('i1')
+        await emit('messaging-history.set', { syncType: ON_DEMAND, chats: [], contacts: [], messages: [wamsg({ id: 'i2', jid: GRP, participant: JID2, ts: NOW - 80 * DAY })] })
+        await advance(21_000)
+        await queue.tick()
+        // dois pedidos: a conversa fica com o que chegou
+        expect(calls()).toHaveLength(2)
+        // só mensagens com mais de 30 dias: não segura os follow-ups automáticos (vão como histórico)
+        expect(history).toEqual([])
+        expect(run()).toMatchObject({ state: 'done' })
+        expect(run().groups[GRP]).toMatchObject({ s: 'done', requests: 2 })
+        // busca manual em andamento: a importação espera; a da importação dá lugar à manual
+        client.startGroupHistory([GRP2], 0)
+        expect(client.startImportHistory(GRP, target, 2)).toBe('busy')
+        expect(run().source).toBeUndefined()
+        await close(428)
+        expect(client.startImportHistory(GRP, target, 2)).toBe('unavailable')
+      })
+
+      it('v0.19.0 importar histórico: resposta com mensagem dos últimos 30 dias ainda segura os follow-ups automáticos', async () => {
+        const history: unknown[] = []
+        client.on('history', (h: unknown) => history.push(h))
+        expect(client.startImportHistory(GRP, NOW - 365 * DAY, 2)).toBe('started')
+        await advance(61_000)
+        await queue.tick()
+        await emit('messaging-history.set', { syncType: ON_DEMAND, chats: [], contacts: [], messages: [wamsg({ id: 'r1', jid: GRP, participant: JID2, ts: NOW - 5 * DAY })] })
+        expect(history).toEqual([{ inserted: 1, onDemand: true }])
+      })
+
       it('sem conexão aberta: nenhum pedido', async () => {
         client.startGroupHistory([GRP], 0)
         await close(428)

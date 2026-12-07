@@ -216,6 +216,98 @@ export interface CopilotoStatus {
   media?: { uploadedToday: number; queued: number }
   /** v0.16.0: mensagens dos grupos coletivos já aceitas pelo Copiloto (só contagem) */
   collectiveMessages?: number
+  /** v0.19.0 (Adendo v3.2): o "Importar histórico (12 meses)" (só contagens; ausente = versão anterior) */
+  historyImport?: HistoryImportView
+}
+
+/** v0.19.0 (Adendo v3.2): o que os botões do "Importar histórico (12 meses)" pedem. */
+export type HistoryImportAction = 'start' | 'pause' | 'resume' | 'restart'
+export const HISTORY_IMPORT_ACTIONS: ReadonlySet<string> = new Set<HistoryImportAction>(['start', 'pause', 'resume', 'restart'])
+
+/**
+ * Por que a importação não anda agora (a tela explica em português simples):
+ * - `copiloto`: o envio ao Copiloto está desligado ou o código foi recusado;
+ * - `roster`: a lista de mentorados ainda não chegou;
+ * - `whatsapp`: o WhatsApp não está conectado (ou conectou há menos de 1 min);
+ * - `paused_all`: "Pausar tudo" está ligado;
+ * - `brake`: o WhatsApp sinalizou excesso (freio das campanhas automáticas): nada é pedido ao celular;
+ * - `phone_busy`: a busca manual no celular está em andamento (a importação espera ela acabar);
+ * - `retry`: o Copiloto não respondeu (rede, 429, 5xx): nova tentativa com espera crescente;
+ * - `live`: mensagens novas saindo primeiro.
+ */
+export type HistoryImportWait = 'copiloto' | 'roster' | 'whatsapp' | 'paused_all' | 'brake' | 'phone_busy' | 'retry' | 'live'
+
+export interface HistoryImportView {
+  /** `idle`: nunca rodou; `paused`: pelo botão ou parada sozinha (`pausedBy`); `done`: terminou */
+  state: 'idle' | 'running' | 'paused' | 'done'
+  /** `user`: "Pausar"; `server`: o Copiloto ainda não aceita o histórico; `phone`: o celular não respondeu */
+  pausedBy: 'user' | 'server' | 'phone' | null
+  wait: HistoryImportWait | null
+  /** o que está fazendo na conversa de agora (`pause`: o intervalo entre uma conversa e outra) */
+  phase: 'phone' | 'send' | 'pause' | null
+  startedAt: number | null
+  finishedAt: number | null
+  /** o limite fixo do começo: 12 meses antes do início (epoch ms) */
+  cutoff: number | null
+  /** conversas na lista e quantas já terminaram */
+  total: number
+  done: number
+  /** mensagens aceitas pelo Copiloto e a mais antiga delas (epoch ms; null = nenhuma ainda) */
+  messages: number
+  oldestTs: number | null
+}
+
+export const HISTORY_IMPORT_TEXT = {
+  start: 'Importar histórico (12 meses)',
+  restart: 'Importar de novo',
+  pause: 'Pausar',
+  resume: 'Continuar',
+  confirmRestart:
+    'Importar de novo? Tudo dos últimos 12 meses é enviado outra vez. O Copiloto não duplica nada (cada mensagem tem o mesmo código), mas leva o mesmo tempo da primeira vez.',
+  off: 'Ligue o envio para o Copiloto antes de importar o histórico.',
+  noRoster: 'A lista de mentorados ainda não chegou do Copiloto. Clique em "Testar conexão" e tente de novo.',
+  serverRefused: 'O Copiloto ainda não aceita o histórico — tente de novo depois.',
+  phoneSilent: 'O celular não respondeu. Deixe o celular ligado e com internet e clique em "Continuar".'
+} as const
+
+const WAIT_TEXT: Record<HistoryImportWait, string> = {
+  copiloto: 'esperando o envio para o Copiloto voltar a funcionar',
+  roster: 'esperando a lista de mentorados chegar do Copiloto',
+  whatsapp: 'esperando o WhatsApp conectar',
+  paused_all: 'esperando você tirar o "Pausar tudo"',
+  brake: 'em espera: o WhatsApp pediu calma (veja o aviso das campanhas automáticas)',
+  phone_busy: 'esperando a busca no celular terminar',
+  retry: 'o Copiloto não respondeu; tenta de novo sozinho daqui a pouco',
+  live: 'mensagens novas saindo primeiro'
+}
+
+/** dd/mm/aaaa (hora local) */
+export function dayMonthYear(ts: number): string {
+  const d = new Date(ts)
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
+}
+
+/** O resumo do fim: "Histórico importado: N conversas, M mensagens, a mais antiga de DD/MM/AAAA". */
+export function historyImportSummary(v: Pick<HistoryImportView, 'done' | 'messages' | 'oldestTs'>): string {
+  const convs = `${v.done} ${v.done === 1 ? 'conversa' : 'conversas'}`
+  const msgs = `${v.messages} ${v.messages === 1 ? 'mensagem' : 'mensagens'}`
+  return `Histórico importado: ${convs}, ${msgs}${v.oldestTs !== null ? `, a mais antiga de ${dayMonthYear(v.oldestTs)}` : ''}`
+}
+
+/** A linha da importação em Configurações › Copiloto da Saga (null = nunca rodou). */
+export function historyImportLine(v: HistoryImportView): string | null {
+  if (v.state === 'idle') return null
+  if (v.state === 'done') return historyImportSummary(v)
+  const current = Math.min(v.done + 1, v.total)
+  const sent = `${v.messages} ${v.messages === 1 ? 'mensagem enviada' : 'mensagens enviadas'}`
+  if (v.state === 'paused') {
+    if (v.pausedBy === 'server') return `${HISTORY_IMPORT_TEXT.serverRefused} (${v.done} de ${v.total} conversas, ${sent})`
+    if (v.pausedBy === 'phone') return `Importação parada: ${HISTORY_IMPORT_TEXT.phoneSilent} (${v.done} de ${v.total} conversas)`
+    return `Importação pausada em ${v.done} de ${v.total} conversas (${sent})`
+  }
+  const doing = v.phase === 'phone' ? ' · pedindo ao celular as mensagens antigas' : v.phase === 'pause' ? ' · pausa entre conversas' : ''
+  const waiting = v.wait ? ` · ${WAIT_TEXT[v.wait]}` : ''
+  return `Importando ${current} de ${v.total} conversas · ${sent}${doing}${waiting}`
 }
 
 /** v0.12.0: um grupo tirado do Copiloto à mão (o JID fica só neste computador). */
