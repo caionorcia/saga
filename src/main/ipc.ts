@@ -235,6 +235,7 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
     copilotoCheckMembership: () => service.copilotoCheckMembership(),
     listFollowups: () => service.listFollowups(),
     followupOpen: (id) => service.followupOpen(String(id)),
+    followupSendNow: (id) => service.followupSendNow(String(id)),
     followupDecline: (id, reason) => service.followupDecline(String(id), reason === null ? null : String(reason)),
     listConvos: () => service.listConvos(),
     convoAction: (id, action) => service.convoAction(String(id), sanitizeConvoAction(action)),

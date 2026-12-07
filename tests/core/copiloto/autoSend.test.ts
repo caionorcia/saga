@@ -534,6 +534,34 @@ describe('follow-up com envio automático no serviço (v0.8.0, contrato v1.2)', 
     expect(writes()).toBe(0)
   })
 
+  it('v0.17.1 "Enviar agora" num agendado: vira cartão, o Copiloto não é avisado e nada sai sozinho', async () => {
+    clock.advance(6 * 3_600_000)
+    await startOpen()
+    await withFollowups([item(FU, '5547999998888', true, 'Oi! Como foi a semana?')])
+    await drain(30_000)
+    expect((await view(FU))?.auto).toMatchObject({ state: 'scheduled' })
+    expect(await service.followupSendNow(FU)).toBe(true)
+    expect(await view(FU)).toMatchObject({ status: 'waiting', auto: null })
+    expect(repo.followups.get(FU)).toMatchObject({ status: 'waiting', autoOff: true })
+    // uma segunda vez não faz nada
+    expect(await service.followupSendNow(FU)).toBe(false)
+    await report()
+    expect(updates.filter((u) => u.id === FU)).toHaveLength(0)
+    clock.advance(local(25, 10, 0) - clock.now())
+    await drain(5 * MIN)
+    expect(writes()).toBe(0)
+  })
+
+  it('v0.17.1 "Enviar agora" com o automático já na fila: recusa (não mexe no envio)', async () => {
+    await startOpen()
+    await withFollowups([item(FU, '5547999998888', true, 'Oi! Como foi a semana?')])
+    clock.advance(61_000)
+    await (service as any).autoFollowups.tick()
+    expect(repo.sends.listForJid(JID)[0]?.status).toBe('queued')
+    expect(await service.followupSendNow(FU)).toBe(false)
+    expect(repo.sends.listForJid(JID)[0]?.status).toBe('queued')
+  })
+
   it('sem conexão: espera; reconectou, só sai depois de estável', async () => {
     await startOpen()
     await emit('connection.update', { connection: 'close', lastDisconnect: { error: Object.assign(new Error('x'), { output: { statusCode: 408 } }) } })

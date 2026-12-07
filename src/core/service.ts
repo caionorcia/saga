@@ -2132,6 +2132,20 @@ export class SagaService extends EventEmitter {
   }
 
   /** "Recusar": vai ao Copiloto como recusado, com o motivo digitado (até 200 caracteres) ou `recusado_pelo_mentor`. */
+  /**
+   * v0.17.1 "Enviar agora": tira o automático de um follow-up que ainda espera a vez (nunca de um que já está na fila
+   * ou saindo); ele vira o cartão de confirmação e sai pelo envio à mão, com as travas de sempre. O Copiloto não é
+   * avisado (continua "enviando" até sair ou ser recusado).
+   */
+  async followupSendNow(id: string): Promise<boolean> {
+    this.copiloto.reconcileFollowups()
+    const f = this.repo.followups.get(id)
+    if (!f || f.status !== 'waiting' || !f.autoSend || f.autoOff || f.sendId !== null) return false
+    if (!this.repo.followups.setAutoOff(id)) return false
+    this.markFollowups()
+    return true
+  }
+
   async followupDecline(id: string, reason: string | null): Promise<boolean> {
     this.copiloto.reconcileFollowups()
     // v0.8.0 "Não enviar" de um envio automático ainda na fila: cancela o envio (só na fila; depois não dá mais)

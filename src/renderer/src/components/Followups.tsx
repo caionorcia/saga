@@ -170,6 +170,9 @@ export function autoStatusText(auto: NonNullable<FollowupView['auto']>, now = Da
   return 'envio automático em instantes'
 }
 
+/** v0.17.1: "Enviar agora" tirou o automático: o cartão de confirmação já abre. */
+const openOnMount = new Set<string>()
+
 /** v0.8.0: o follow-up sai sozinho: só uma linha de estado na conversa e "Não enviar" (vai ao Copiloto como recusado). */
 function AutoFollowupLine({ followup: f }: { followup: FollowupView & { auto: NonNullable<FollowupView['auto']> } }) {
   const [busy, setBusy] = useState(false)
@@ -185,12 +188,35 @@ function AutoFollowupLine({ followup: f }: { followup: FollowupView & { auto: No
       setBusy(false)
     }
   }
+  // v0.17.1: marcado para depois (ex.: limite de 30 automáticos por dia) → "Enviar agora" abre a confirmação de sempre
+  const later = f.auto.state === 'scheduled' && f.auto.at !== null && f.auto.at > Date.now()
+  const sendNow = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      openOnMount.add(f.id)
+      if (!(await window.saga.followupSendNow(f.id))) {
+        openOnMount.delete(f.id)
+        setError('Não dá mais: o envio automático já começou.')
+      }
+    } catch {
+      openOnMount.delete(f.id)
+      setError('Não foi possível. Tente de novo.')
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <div className="fu-auto small" role="status" aria-label="Follow-up do Copiloto" title={`${followupByline(f)}: ${f.text}`}>
       <span>
         📨 Follow-up do Copiloto: <strong>{autoStatusText(f.auto)}</strong>
         {f.media && <span className="muted"> · 📎 {f.media.kind === 'image' ? 'imagem' : f.media.kind === 'video' ? 'vídeo' : f.media.kind === 'audio' ? 'áudio' : 'documento'}</span>}
       </span>
+      {later && (
+        <button type="button" className="btn btn-small btn-primary" disabled={busy} onClick={() => void sendNow()} title="Abre a confirmação e envia agora, à mão (não conta no limite dos automáticos)">
+          Enviar agora
+        </button>
+      )}
       {f.auto.canCancel && (
         <button type="button" className="btn btn-small" disabled={busy} onClick={() => void cancel()}>
           Não enviar
@@ -218,6 +244,22 @@ function ManualFollowupCard({ followup: f, drafts, sends, onQueued }: { followup
   useEffect(() => {
     if (f.status === 'sending') setOpen(true)
   }, [f.status])
+  // v0.17.1: veio do "Enviar agora": abre a confirmação pelo mesmo caminho do "Abrir para enviar" (mesmas conferências)
+  useEffect(() => {
+    if (!openOnMount.delete(f.id) || f.status !== 'waiting') return
+    let live = true
+    window.saga
+      .followupOpen(f.id)
+      .then((r) => {
+        if (!live) return
+        if (r.ok) setOpen(true)
+        else setError(r.message)
+      })
+      .catch(() => live && setError('Não foi possível abrir agora. Tente de novo.'))
+    return () => {
+      live = false
+    }
+  }, [f.id, f.status])
 
   if (f.status === 'sent') {
     return (

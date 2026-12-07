@@ -403,6 +403,12 @@ export interface SagaApi {
   followupOpen(id: string): Promise<FollowupOpenResult>
   /** "Recusar": motivo opcional (até 200 caracteres); sem motivo vai `recusado_pelo_mentor` */
   followupDecline(id: string, reason: string | null): Promise<boolean>
+  /**
+   * v0.17.1 "Enviar agora": um follow-up com envio automático marcado para depois (ex.: limite de 30 por dia) volta a
+   * ser cartão de confirmação. Não envia nada nem avisa o Copiloto; o envio é a confirmação de sempre (envio à mão).
+   * false = já começou a sair (ou não é mais automático).
+   */
+  followupSendNow(id: string): Promise<boolean>
 
   // --- v0.10.0: follow-ups de conversa (onboarding/sumido): a IA escreve, o mentor confirma cada mensagem ---
   /** as conversas em andamento (e, por algumas horas, as encerradas); avisos em `onFollowupsChanged` */
@@ -489,6 +495,7 @@ export const INVOKE_METHODS = [
   'listFollowups',
   'followupOpen',
   'followupDecline',
+  'followupSendNow',
   'listConvos',
   'convoAction',
   'listCampaigns',

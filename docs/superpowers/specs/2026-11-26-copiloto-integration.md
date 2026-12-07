@@ -1010,3 +1010,10 @@ Copiloto nos grupos coletivos que aceitam resposta.
 - **Contagem.** "Grupos coletivos: N mensagens enviadas" conta os 8 grupos.
 - **Registro.** Só contagens (`coletivos=N coletivos_recusados=N` na busca dos follow-ups) e os códigos dos motivos;
   nunca texto, telefone, nome ou JID.
+
+## SagaZap 0.17.1: botão "Enviar agora" no envio automático marcado para depois
+
+- Um follow-up automático que espera a vez (por exemplo, porque o limite de 30 automáticos do dia acabou) mostra o botão **Enviar agora**. O botão tira o automático daquele item e abre a confirmação, pelo mesmo caminho e com as mesmas conferências do "Abrir para enviar".
+- Nada sai sem o clique em Enviar. O envio é à mão e não conta no limite dos automáticos. Continuam valendo o horário, o ritmo, os tetos por hora e por dia do envio e o freio.
+- O Copiloto não recebe aviso: o item continua "enviando" até sair (`sent`) ou ser recusado.
+- Se o automático já estiver na fila ou saindo, o botão recusa e o envio não é alterado.

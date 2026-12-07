@@ -1281,6 +1281,15 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       }
       return { ok: true, followup: { ...f } }
     },
+    followupSendNow: async (id) => {
+      record('followupSendNow', [id], undefined)
+      const f = followups.find((x) => x.id === id)
+      if (!f || f.status !== 'waiting' || !f.auto || f.auto.state !== 'scheduled') return false
+      autoMarked.delete(f.id)
+      f.auto = null
+      notifyFollowups()
+      return true
+    },
     followupDecline: async (id, reason) => {
       record('followupDecline', [id, reason], undefined)
       const f = followups.find((x) => x.id === id)

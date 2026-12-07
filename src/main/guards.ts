@@ -376,6 +376,7 @@ const RULES: Record<InvokeMethod, (a: unknown[]) => boolean> = {
   followupOpen: (a) => a.length === 1 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]),
   followupDecline: (a) =>
     a.length === 2 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]) && (a[1] === null || (isStr(a[1]) && a[1].length <= FOLLOWUP_LIMITS.reasonChars * 2)),
+  followupSendNow: (a) => a.length === 1 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]),
   listConvos: (a) => a.length === 0,
   convoAction: (a) => a.length === 2 && isStr(a[0]) && DRAFT_ID_RE.test(a[0]) && isConvoAction(a[1]),
   listCampaigns: (a) => a.length === 0,

@@ -122,6 +122,20 @@ describe('Follow-up com envio automático (v0.8.0)', () => {
     await waitFor(() => expect(screen.queryByRole('status', { name: 'Follow-up do Copiloto' })).toBeNull())
   })
 
+  it('v0.17.1 "Enviar agora": tira o automático e já abre a confirmação (nada sai sem clicar em Enviar)', async () => {
+    const ctl = install({ autoFollowups: true })
+    render(<Suggestions jid={ANA} />)
+    const line = await screen.findByRole('status', { name: 'Follow-up do Copiloto' })
+    await act(async () => {
+      fireEvent.click(within(line).getByRole('button', { name: 'Enviar agora' }))
+    })
+    expect(calls(ctl, 'followupSendNow').map((c) => c.args)).toEqual([[FU_ANA]])
+    await waitFor(() => expect(calls(ctl, 'followupOpen').map((c) => c.args)).toEqual([[FU_ANA]]))
+    expect(await screen.findByRole('textbox', { name: 'Mensagem do Copiloto' })).toBeTruthy()
+    expect(calls(ctl, 'sendAvulsa')).toHaveLength(0)
+    expect(calls(ctl, 'followupDecline')).toHaveLength(0)
+  })
+
   it('o do grupo (sem auto_send) continua com o cartão de sempre', async () => {
     install({ autoFollowups: true })
     render(<Suggestions jid={GRP} />)
