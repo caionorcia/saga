@@ -123,7 +123,7 @@ describe('migração v28 (banco criado antes da v0.12.4)', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, 30_000) // cria e migra um banco inteiro: lento na máquina Windows do GitHub
 })
 
 describe('erro do banco na tela', () => {
