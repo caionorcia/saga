@@ -45,6 +45,7 @@ import { BackupManager } from './backup/manager'
 import { summarizeHits } from './ai/searchSummary'
 import type { SearchFilters, SearchResult, SearchSummaryResult } from '../shared/search'
 import { LIMITS, RateLimiter, type LimiterName } from './queue/limiter'
+import { SendBreak } from './queue/sendBreak'
 import { JobQueue, type JobType } from './queue/queue'
 import { EncryptionUnavailableError, SettingsStore, testKey, type Cipher, type KeyKind, type Provider, type SettingsPatch } from './settings'
 import type { NormalizedMessage } from './types'
@@ -309,6 +310,10 @@ const AI_MESSAGES: Record<AiErrorCode, string> = {
 export class SagaService extends EventEmitter {
   readonly queue: JobQueue
   readonly limiters: Record<LimiterName, RateLimiter>
+  /** v0.18.0: as "Pausas maiores" da fila de envio (ligadas ao limitador `wa_send`) */
+  readonly sendBreak: SendBreak
+  /** a última pausa maior vista pela varredura (para a barra de status mudar sozinha quando ela acaba) */
+  private lastBreakUntil: number | null = null
   /** cópia de segurança (v0.3.1) */
   readonly backup: BackupManager
   /** Copiloto da Saga (v0.5.0): fila de saída e envio por HTTPS, fora da fila do WhatsApp */
@@ -410,6 +415,7 @@ export class SagaService extends EventEmitter {
       ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
       // v0.10.1: sem o cliente (ou antes de conectar), os pares @lid → telefone guardados no banco
       pnForLid: (lid) => this.wa?.pnForLid?.(lid) ?? repo.pnForLid(lid),
+      autoFollowupsPerDay: () => this.settings.autoFollowupsPerDay(),
       diag: (k, d) => this.diag(k, d),
       onFollowups: () => this.markFollowups(),
       onSendChanged: (jid) => this.markSends(jid),
@@ -444,6 +450,7 @@ export class SagaService extends EventEmitter {
       ready: () => this.autoReady(),
       busy: () => this.repo.sends.listByStatus('queued', 'typing', 'sending').length > 0,
       limiterAt: (now) => this.limiters.wa_send.nextAllowedAt(now),
+      perDay: () => this.settings.autoFollowupsPerDay(),
       dispatch: (f) => this.autoDispatch(f),
       diag: (k, d) => this.diag(k, d),
       changed: () => this.markFollowups()
@@ -519,7 +526,14 @@ export class SagaService extends EventEmitter {
     })
     this.campaigns.autoView = (c) => this.autoCampaigns.view(c)
 
-    const lim = (name: LimiterName) => new RateLimiter(LIMITS[name], clock, rng, { repo, key: `limiter:${name}` })
+    this.sendBreak = new SendBreak(() => this.settings.sendBreaks(), clock, rng, { repo, key: 'limiter:wa_send:break' }, (p) => {
+      this.diag('send_break', `pausa de segurança depois de ${p.streak} envios seguidos: ${Math.round((p.until - clock.now()) / 1000)} s`)
+      this.lastBreakUntil = p.until
+      for (const jid of new Set(this.repo.sends.listByStatus('queued').map((q) => q.jid))) this.markSends(jid)
+      this.markState()
+    })
+    const lim = (name: LimiterName) =>
+      new RateLimiter(LIMITS[name], clock, rng, { repo, key: `limiter:${name}` }, name === 'wa_send' ? this.sendBreak : undefined)
     this.limiters = {
       wa_media: lim('wa_media'),
       wa_profile: lim('wa_profile'),
@@ -673,6 +687,8 @@ export class SagaService extends EventEmitter {
       ...(opts.diag ? { diag: opts.diag } : {}),
       sendOptions: () => this.settings.sendOptions(),
       sendGuard: (s) => this.autoSendGuard(s),
+      // v0.18.0: o tempo de uma pausa maior não conta nos 10 min máximos de fila
+      queueGraceMs: (s) => this.sendBreak.graceMs(s.queuedAt),
       recentContactExempt: (s) =>
         (this.convos.isConvoSend(s.id) && this.convoGroupEligible(s.jid).ok) || (this.campaigns.isCampaignSend(s.id) && this.campaignEligible(s.jid).ok),
       // v0.14.0: o envio da campanha segue a janela das campanhas (08:00–20:00 em Brasília; v0.15.1: a da campanha), não
@@ -912,6 +928,7 @@ export class SagaService extends EventEmitter {
       updateCheck: this.updateCheck,
       triage: this.repo.triageCounts(),
       sendHours: s.directSend ? this.outsideHours(s.sendSchedule) : null,
+      sendBreakUntil: this.sendBreak.pauseUntil(),
       followupTestUntil: this.copiloto.followupTestUntil(),
       campaignBrake: this.anyAutoOn() ? this.copiloto.campaignBrake() : null,
       followupsAdoptPrompt: this.copiloto.followupsAdoptPrompt(),
@@ -2273,7 +2290,7 @@ export class SagaService extends EventEmitter {
       eta.set(q.id, next)
       next += gap
     }
-    const waitingFor = this.queue.isPaused() ? 'paused' : this.wa.getStatus() !== 'open' ? 'connection' : null
+    const waitingFor = this.queue.isPaused() ? 'paused' : this.wa.getStatus() !== 'open' ? 'connection' : this.sendBreak.pauseUntil(now) !== null ? 'break' : null
     return rows.map((r) => ({
       id: r.id,
       jid: r.jid,
@@ -2306,7 +2323,8 @@ export class SagaService extends EventEmitter {
         }
         continue
       }
-      if (s.queuedAt > cut) continue
+      // v0.18.0: o tempo da pausa maior não conta (ela nunca derruba um envio da fila)
+      if (s.queuedAt > cut - this.sendBreak.graceMs(s.queuedAt, now)) continue
       if (this.repo.sends.transition(s.id, s.attempt, ['queued'], 'expired', { error: 'mais de 10 min na fila' })) {
         this.sendDiag('send_expired', s, 'mais de 10 min na fila')
         this.markSends(s.jid)
@@ -2315,6 +2333,13 @@ export class SagaService extends EventEmitter {
     // a barra de status mostra "Fora do horário de envio": avisa quando o horário abre ou fecha
     if (this.lastOutside !== !inside) {
       this.lastOutside = !inside
+      this.markState()
+    }
+    // v0.18.0: a pausa maior acabou (ou mudou): a barra e os cartões da fila mudam sozinhos
+    const breakUntil = this.sendBreak.pauseUntil(now)
+    if (breakUntil !== this.lastBreakUntil) {
+      this.lastBreakUntil = breakUntil
+      for (const jid of new Set(this.repo.sends.listByStatus('queued').map((q) => q.jid))) this.markSends(jid)
       this.markState()
     }
   }
@@ -2409,6 +2434,17 @@ export class SagaService extends EventEmitter {
     }
     // horário de envio mudou: o que está na fila e ficou fora dele expira agora
     if (patch.sendSchedule !== undefined) this.expireStaleSends()
+    // v0.18.0: pausas maiores mudaram (ex.: desligadas): a fila e a barra conferem de novo na hora
+    if (patch.sendBreaks !== undefined) {
+      this.queue.poke()
+      this.expireStaleSends()
+    }
+    // v0.18.0: limite diário dos automáticos mudou: as linhas de estado mudam e a próxima volta já usa o novo limite (os
+    // que já foram marcados para amanhã continuam marcados; "Enviar agora" segue disponível)
+    if (patch.autoFollowupsPerDay !== undefined) {
+      this.markFollowups()
+      this.autoTick()
+    }
     this.markState()
     return { ok: true, settings: this.settings.get() }
   }

@@ -333,6 +333,15 @@ button.alert-main:hover .alert-detail { text-decoration: underline; }
 .hours-sep { color: var(--muted); }
 .hours-off .hours-day { color: var(--muted); }
 .hours-bad select[aria-invalid] { border-color: var(--bad); outline: 1px solid var(--bad); }
+/* v0.18.0: pausas maiores e limites */
+.pace-fields { border: 0; padding: 0; margin: 4px 0 6px; }
+.pace-fields:disabled { color: var(--muted); }
+.pace-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; }
+.pace-num { width: 68px; padding: 4px 6px; }
+.pace-num[aria-invalid] { border-color: var(--bad); outline: 1px solid var(--bad); }
+.pace-limit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 4px; font-weight: 500; }
+.pace-warn { color: var(--warn-text); background: var(--warn-bg); border-radius: 8px; padding: 6px 10px; }
+.chip-break { border: 1px solid var(--note-border); }
 
 /* diálogo */
 .overlay { position: fixed; inset: 0; background: var(--overlay); display: grid; place-items: center; z-index: 50; }

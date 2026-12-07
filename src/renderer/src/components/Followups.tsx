@@ -5,6 +5,7 @@ import {
   CAMPAIGN_LIMITS,
   CONVO_FINAL,
   CONVO_LIMITS,
+  FOLLOWUP_AUTO,
   FOLLOWUP_LIMITS,
   convoStatusText,
   convoTitle,
@@ -163,7 +164,7 @@ export function autoStatusText(auto: NonNullable<FollowupView['auto']>, now = Da
   if (auto.wait === 'no_hours') return 'envio automático quando houver um dia liberado no horário de envio'
   if (auto.wait === 'connection') return 'envio automático assim que o WhatsApp estiver conectado'
   if (auto.wait === 'copiloto') return 'envio automático quando o Copiloto responder de novo'
-  if (auto.wait === 'daily_cap') return 'envio automático amanhã (limite de 30 por dia)'
+  if (auto.wait === 'daily_cap') return `envio automático amanhã (limite de ${auto.perDay ?? FOLLOWUP_AUTO.perDay} por dia)`
   if (auto.wait === 'brake') return 'envio automático pausado (o WhatsApp sinalizou excesso de envios)'
   if (auto.wait === 'outside_hours' && auto.at !== null && auto.at > now) return `fora do horário de envio: sai sozinho ${autoWhen(auto.at, now)}`
   if (auto.at !== null && auto.at > now) return `envio automático ${autoWhen(auto.at, now)}`
@@ -188,7 +189,7 @@ function AutoFollowupLine({ followup: f }: { followup: FollowupView & { auto: No
       setBusy(false)
     }
   }
-  // v0.17.1: marcado para depois (ex.: limite de 30 automáticos por dia) → "Enviar agora" abre a confirmação de sempre
+  // v0.17.1: marcado para depois (ex.: limite diário dos automáticos) → "Enviar agora" abre a confirmação de sempre
   const later = f.auto.state === 'scheduled' && f.auto.at !== null && f.auto.at > Date.now()
   const sendNow = async () => {
     setBusy(true)

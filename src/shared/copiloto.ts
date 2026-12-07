@@ -206,6 +206,8 @@ export interface CopilotoStatus {
   followupsAdoptable: number
   /** v0.15.2: os follow-ups no envio automático esperando a hora (quantos e a próxima hora marcada; null = sem hora) */
   autoFollowupsQueue: { count: number; nextAt: number | null }
+  /** v0.18.0: o limite diário configurado dos follow-ups automáticos (Configurações › Envio de mensagens); ausente = 30 */
+  autoFollowupsPerDay?: number
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
   /** v0.17.0 (Adendo v3.1): os grupos da equipe (coletivos fora da conferência; o Copiloto pode responder neles) */
@@ -351,6 +353,8 @@ export interface FollowupAuto {
   wait: FollowupAutoWait
   /** em `sending`: ainda na fila (dá para "Não enviar") */
   canCancel: boolean
+  /** v0.18.0: o limite diário configurado (em `daily_cap`: "limite de N por dia"); ausente = o padrão */
+  perDay?: number
 }
 
 /** Motivos curtos do contrato (`reason` do `followup_update`). */

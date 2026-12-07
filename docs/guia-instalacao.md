@@ -260,6 +260,17 @@ Se uma resposta ainda estiver na fila quando o horário acabar, ela **não sai d
 
 E você pode ajudar: responda de verdade a cada pessoa (evite mandar o mesmo texto para muita gente), não tente "zerar" dezenas de conversas de uma vez e continue usando o WhatsApp normalmente pelo celular. Se aparecer **Conta restrita pelo WhatsApp**, pare de enviar pelo SagaZap por alguns dias.
 
+### Pausas maiores e limite diário (versão 0.18.0)
+
+Em **Configurações › Envio de mensagens › Pausas maiores e limites**:
+
+- **Pausas maiores** (ligado por padrão): depois de uma sequência de mensagens, o SagaZap para alguns minutos, como uma pessoa faria. O padrão é **a cada 10 a 15 envios, uma pausa de 3 a 6 minutos** (o número exato é sorteado a cada vez). Você pode mudar: de 5 a 50 envios e de 1 a 30 minutos (o primeiro número sempre menor ou igual ao segundo). Vale para **todas** as mensagens que o SagaZap envia: as que você confirma, as do Copiloto que saem sozinhas, as campanhas e as conversas de acompanhamento.
+- Durante a pausa, aparece no topo **Pausa de segurança: volta às 14:32**. Quem está na fila **espera e sai depois** (o cartão mostra "Na fila — pausa de segurança, volta às 14:32"); nada é descartado por causa da pausa.
+- Se a fila ficar parada por alguns minutos (por exemplo, você parou de enviar), isso já conta como pausa e a contagem recomeça. Fechar e abrir o SagaZap **não** zera a contagem nem a pausa em andamento.
+- **Follow-ups automáticos do Copiloto por dia:** o padrão é **30**; você pode escolher de 1 a 100. Acima de 50, o SagaZap avisa: "acima de 50 por dia aumenta o risco de bloqueio". O que passar do limite fica para o dia seguinte (a linha na conversa mostra "envio automático amanhã (limite de N por dia)").
+- Continuam fixos (não dá para mudar): no máximo **40 envios por hora e 200 por dia**, somando tudo, e 30 a 90 segundos entre uma mensagem e outra.
+- **Restaurar padrão** volta tudo para os números de fábrica.
+
 ### Enviar mensagem avulsa (versão 0.6.0)
 
 Para mandar uma mensagem que não é resposta a uma sugestão (um lembrete, um aviso, um "e aí, como foi?"):
@@ -466,7 +477,7 @@ Em **Configurações › Copiloto da Saga** há a opção **Enviar follow-ups do
 
 As mensagens que você escreve no Copiloto (por exemplo, respondendo um mentorado pela caixa de entrada) agora saem **sozinhas**, sem você precisar abrir a conversa no SagaZap — desde que **Enviar follow-ups do Copiloto automaticamente** esteja ligada. Só ficam esperando o seu clique as que vierem marcadas no Copiloto para confirmação. Os acompanhamentos de onboarding e de sumido (escritos pela IA) continuam pedindo a sua confirmação.
 
-- Continuam valendo todas as travas: **horário de envio** do SagaZap (por padrão, segunda a sexta, das 9h às 18h), só para quem escreveu nos últimos 30 dias (se você responde alguém que acabou de escrever, passa), uma de cada vez, no máximo 30 por dia.
+- Continuam valendo todas as travas: **horário de envio** do SagaZap (por padrão, segunda a sexta, das 9h às 18h), só para quem escreveu nos últimos 30 dias (se você responde alguém que acabou de escrever, passa), uma de cada vez, no máximo 30 por dia (a partir da versão 0.18.0, você escolhe esse número; veja **Pausas maiores e limite diário** abaixo).
 - **Fora do horário de envio** a mensagem espera a abertura do próximo horário (7 a 25 minutos depois). Você vê isso na conversa — **📨 Follow-up do Copiloto: fora do horário de envio: sai sozinho amanhã às 09:14** — e em **Configurações › Copiloto da Saga**: **"2 mensagens do Copiloto esperando para sair sozinhas: a próxima sai às 09:14"**. Para mandar na hora, abra a conversa, clique em **Não enviar** e envie pela mensagem avulsa com **Forçar envio**; ou mude o horário de envio.
 - **Mensagens que já estavam esperando:** ao ligar a opção (ou, se ela já estava ligada, na primeira vez que abrir esta versão), o SagaZap pergunta **"Enviar automaticamente também as N mensagens do Copiloto que estão esperando?"**. **Sim**: as que você ainda não enviou nem recusou saem sozinhas, com as mesmas travas. **Só as novas**: elas continuam esperando o seu clique. Depois, em **Configurações › Copiloto da Saga**, o botão **Enviar automaticamente as N pendentes do Copiloto** faz o mesmo que o **Sim**.
 - **Freio de segurança:** se o WhatsApp der sinal de excesso de envios, param também estas mensagens (o aviso no topo passa a ser **"Envios automáticos pausados (campanhas e mensagens do Copiloto): …"**, com **Liberar**).

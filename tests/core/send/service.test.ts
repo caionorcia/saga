@@ -484,6 +484,52 @@ describe('envio direto no serviço', () => {
     expect(writes()).toBe(0)
   })
 
+  it('v0.18.0 pausa maior: o envio espera na fila ("pausa de segurança"), não expira nos 10 min e sai depois', async () => {
+    settings.save({ sendBreaks: { enabled: true, everyMin: 5, everyMax: 5, pauseMinMin: 20, pauseMaxMin: 20 } })
+    // 4 envios seguidos já gravados (de antes de reiniciar): o próximo é o 5º e começa a pausa
+    repo.setSetting('limiter:wa_send:break', JSON.stringify({ streak: 4, target: 5, lastAt: NOW, pauseFrom: null, pauseUntil: null, pending: false }))
+    service = make()
+    await startOpen()
+    const p1 = await prepare(JID, 'Primeira')
+    const r1 = await service.sendReply({ token: p1.token, jid: JID, text: 'Primeira' })
+    if (!r1.ok) throw new Error('falhou')
+    await drain()
+    expect(repo.sends.get(r1.send.id)!.status).toBe('sent')
+    const st = await service.getState()
+    expect(st.sendBreakUntil).toBeGreaterThan(clock.now() + 19 * 60_000)
+    expect(diag.find(([k]) => k === 'send_break')![1]).toMatch(/^pausa de segurança depois de 5 envios seguidos: \d+ s$/)
+
+    const p2 = await prepare(JID, 'Segunda')
+    const r2 = await service.sendReply({ token: p2.token, jid: JID, text: 'Segunda' })
+    if (!r2.ok) throw new Error('falhou')
+    expect(r2.send).toMatchObject({ status: 'queued', waitingFor: 'break', etaAt: st.sendBreakUntil })
+    // 15 min na fila (mais que os 10 min de sempre): continua esperando, nada sai
+    for (let i = 0; i < 15; i++) await drain(60_000)
+    expect(repo.sends.get(r2.send.id)!.status).toBe('queued')
+    expect(last().spies.sendMessage).toHaveBeenCalledTimes(1)
+    // a pausa acabou: sai, e a barra volta ao normal
+    for (let i = 0; i < 6; i++) await drain(60_000)
+    expect(repo.sends.get(r2.send.id)!.status).toBe('sent')
+    expect(last().spies.sendMessage).toHaveBeenCalledTimes(2)
+    expect((await service.getState()).sendBreakUntil).toBeNull()
+  })
+
+  it('v0.18.0 pausa maior desligada nas Configurações: libera a fila na hora', async () => {
+    settings.save({ sendBreaks: { enabled: true, everyMin: 5, everyMax: 5, pauseMinMin: 20, pauseMaxMin: 20 } })
+    repo.setSetting('limiter:wa_send:break', JSON.stringify({ streak: 0, target: 5, lastAt: NOW, pauseFrom: NOW, pauseUntil: NOW + 20 * 60_000, pending: false }))
+    service = make()
+    await startOpen()
+    expect((await service.getState()).sendBreakUntil).toBe(NOW + 20 * 60_000)
+    const p = await prepare(JID, 'Oi')
+    const r = await service.sendReply({ token: p.token, jid: JID, text: 'Oi' })
+    if (!r.ok) throw new Error('falhou')
+    expect(r.send.waitingFor).toBe('break')
+    expect(await service.saveSettings({ sendBreaks: { enabled: false, everyMin: 5, everyMax: 5, pauseMinMin: 20, pauseMaxMin: 20 } })).toMatchObject({ ok: true })
+    expect((await service.getState()).sendBreakUntil).toBeNull()
+    await drain()
+    expect(repo.sends.get(r.send.id)!.status).toBe('sent')
+  })
+
   it('"Cancelar envio" enquanto está na fila', async () => {
     await startOpen()
     await service.pauseAll()

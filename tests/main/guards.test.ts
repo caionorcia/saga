@@ -175,6 +175,36 @@ describe('validateIpcArgs', () => {
     bad('saveSettings', { sendSchedule: 'Seg–Sex' })
   })
 
+  it('v0.18.0 saveSettings: pausas maiores e limite diário dos automáticos (o guarda aceita os campos novos)', () => {
+    const b = { enabled: true, everyMin: 10, everyMax: 15, pauseMinMin: 3, pauseMaxMin: 6 }
+    ok('saveSettings', { sendBreaks: b })
+    ok('saveSettings', { sendBreaks: { ...b, enabled: false } })
+    ok('saveSettings', { sendBreaks: { enabled: true, everyMin: 5, everyMax: 50, pauseMinMin: 1, pauseMaxMin: 30 } })
+    ok('saveSettings', { sendBreaks: { ...b, everyMin: 12, everyMax: 12, pauseMinMin: 4, pauseMaxMin: 4 } })
+    ok('saveSettings', { autoFollowupsPerDay: 30 })
+    ok('saveSettings', { autoFollowupsPerDay: 1 })
+    ok('saveSettings', { autoFollowupsPerDay: 100 })
+    ok('saveSettings', { sendBreaks: b, autoFollowupsPerDay: 60, directSend: true })
+    bad('saveSettings', { sendBreaks: { ...b, everyMin: 4 } })
+    bad('saveSettings', { sendBreaks: { ...b, everyMax: 51 } })
+    bad('saveSettings', { sendBreaks: { ...b, everyMin: 16 } })
+    bad('saveSettings', { sendBreaks: { ...b, pauseMinMin: 0 } })
+    bad('saveSettings', { sendBreaks: { ...b, pauseMaxMin: 31 } })
+    bad('saveSettings', { sendBreaks: { ...b, pauseMinMin: 7 } })
+    bad('saveSettings', { sendBreaks: { ...b, pauseMaxMin: 4.5 } })
+    bad('saveSettings', { sendBreaks: { ...b, enabled: 1 } })
+    bad('saveSettings', { sendBreaks: { ...b, outro: 1 } })
+    bad('saveSettings', { sendBreaks: { enabled: true } })
+    bad('saveSettings', { sendBreaks: null })
+    bad('saveSettings', { sendBreaks: [10, 15] })
+    bad('saveSettings', { autoFollowupsPerDay: 0 })
+    bad('saveSettings', { autoFollowupsPerDay: 101 })
+    bad('saveSettings', { autoFollowupsPerDay: 2.5 })
+    bad('saveSettings', { autoFollowupsPerDay: '30' })
+    bad('saveSettings', { autoFollowupsPerDay: Number.NaN })
+    bad('saveSettings', { autoFollowupsPerDay: null })
+  })
+
   describe('envio direto', () => {
     const TOKEN = '0f8e4f9a-3c1b-4d2e-9a7b-1c2d3e4f5a6b'
     const JID = '5547999998888@s.whatsapp.net'

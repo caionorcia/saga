@@ -31,7 +31,7 @@ import {
   type CopilotoStatus,
   type CopilotoTestResult
 } from '../../shared/copiloto'
-import { CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, emptySenderSources, senderSourcesLine, type CampaignBrake, type FollowupStatus, type SenderSources } from '../../shared/copiloto'
+import { CONVO_TEST, FOLLOWUP_AUTO, FOLLOWUP_LIMITS, FOLLOWUP_REASON, emptySenderSources, senderSourcesLine, type CampaignBrake, type FollowupStatus, type SenderSources } from '../../shared/copiloto'
 import { isLidJid, personJid, resolvePnJid } from '../wa/jid'
 import { SEND_ACTIVE } from '../../shared/send'
 import { findSentEcho } from '../send/logic'
@@ -175,6 +175,8 @@ export interface CopilotoSyncDeps {
   fetchImpl?: typeof fetch
   /** o telefone que o cliente do WhatsApp conhece para um @lid */
   pnForLid?: (lid: string) => string | null
+  /** v0.18.0: o limite diário configurado dos follow-ups automáticos (para os textos da interface) */
+  autoFollowupsPerDay?: () => number
   diag?: (kind: string, detail: string) => void
   /** v0.7.0: os follow-ups mudaram (a interface busca de novo) */
   onFollowups?: () => void
@@ -548,6 +550,7 @@ export class CopilotoSync {
       campaignsAdoptable: this.campaignsAdoptable(),
       followupsAdoptable: this.followupsAdoptable(),
       autoFollowupsQueue: this.autoFollowupsQueue(),
+      autoFollowupsPerDay: this.deps.autoFollowupsPerDay?.() ?? FOLLOWUP_AUTO.perDay,
       membership: this.membership.view(),
       team: this.membership.teamView(this.excludedGroups()),
       media: this.repo.copiloto.mediaCounts(localDay(this.deps.clock.now())),

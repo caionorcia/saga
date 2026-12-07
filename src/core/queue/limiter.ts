@@ -48,6 +48,17 @@ export const LIMITS: Record<LimiterName, LimitConfig> = {
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
 
+/**
+ * v0.18.0: uma trava extra do limitador (as "Pausas maiores" do `wa_send`): avisada a cada ação e ao fim dela, e pode
+ * segurar a próxima até um horário.
+ */
+export interface LimiterHook {
+  onRecord(): void
+  onFinished(): void
+  /** epoch ms a partir do qual libera; <= now = livre */
+  blockedUntil(now: number): number
+}
+
 /** [epoch ms, unidades de pedido, segundos cobrados] */
 type Entry = [number, number, number]
 
@@ -61,7 +72,8 @@ export class RateLimiter {
     private readonly cfg: LimitConfig,
     private readonly clock: Clock,
     private readonly rng: () => number = Math.random,
-    private readonly persist?: { repo: Repo; key: string }
+    private readonly persist?: { repo: Repo; key: string },
+    private readonly hook?: LimiterHook
   ) {
     if (persist) this.entries = this.load(persist)
     this.normalize()
@@ -83,11 +95,13 @@ export class RateLimiter {
       this.entries.push([this.clock.now(), costUnits, 0])
     }
     this.save()
+    this.hook?.onRecord()
   }
 
   /** A ação terminou: o próximo intervalo conta a partir do fim, não só do início. */
   markFinished(): void {
     this.startGap()
+    this.hook?.onFinished()
   }
 
   private startGap(): void {
@@ -109,6 +123,7 @@ export class RateLimiter {
     }
     t = Math.max(t, this.windowFree(now, HOUR, 1, this.cfg.perHour, 1))
     t = Math.max(t, this.windowFree(now, DAY, 1, this.cfg.perDay, 1))
+    if (this.hook) t = Math.max(t, this.hook.blockedUntil(now))
     if (this.cfg.audioSecondsPerDay !== undefined) {
       t = Math.max(t, this.windowFree(now, DAY, 2, this.cfg.audioSecondsPerDay, this.cfg.minBilledSec ?? 1))
     }

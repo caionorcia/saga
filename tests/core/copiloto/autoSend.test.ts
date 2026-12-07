@@ -458,6 +458,50 @@ describe('follow-up com envio automático no serviço (v0.8.0, contrato v1.2)', 
     expect(sentCount()).toBe(1)
   })
 
+  it('v0.18.0: limite diário configurado (2): o terceiro automático do dia fica para o dia seguinte', async () => {
+    await startOpen()
+    expect(await service.saveSettings({ autoFollowupsPerDay: 2 })).toMatchObject({ ok: true, settings: { autoFollowupsPerDay: 2 } })
+    // inválido: recusado pelo serviço, fica o 2
+    expect(await service.saveSettings({ autoFollowupsPerDay: 0 })).toMatchObject({ ok: false, code: 'invalid' })
+    expect(await service.saveSettings({ autoFollowupsPerDay: 101 })).toMatchObject({ ok: false, code: 'invalid' })
+    expect(settings.autoFollowupsPerDay()).toBe(2)
+    expect((await service.copilotoStatus()).autoFollowupsPerDay).toBe(2)
+    // 2 automáticos já saíram hoje (de outras conversas)
+    for (let i = 0; i < 2; i++) {
+      const { send } = repo.sends.enqueue({ idemKey: `avulsa:x${i}@s.whatsapp.net:d${i}aaaaaaaa:h`, kind: 'avulsa', replyId: null, jid: `x${i}@s.whatsapp.net`, text: 'x', address: `x${i}@s.whatsapp.net`, quotedId: null, auto: true })
+      repo.sends.transition(send.id, 1, ['queued'], 'sent', { sentAt: NOW })
+    }
+    await withFollowups([item(FU, '5547999998888', true, 'Oi! Como foi a semana?')])
+    await drain(90_000)
+    expect(sentCount()).toBe(0)
+    expect(repo.followups.get(FU)!.autoAt).toBe(local(25, 9, 7))
+    clock.advance(local(25, 9, 6) - clock.now())
+    await drain(60_000)
+    expect(sentCount()).toBe(0)
+    await drain(90_000)
+    expect(sentCount()).toBe(1)
+  })
+
+  it('v0.18.0: limite diário configurado: a linha de estado mostra o número salvo (não o 30)', async () => {
+    await startOpen()
+    await service.saveSettings({ autoFollowupsPerDay: 3 })
+    for (let i = 0; i < 3; i++) {
+      const { send } = repo.sends.enqueue({ idemKey: `avulsa:x${i}@s.whatsapp.net:d${i}aaaaaaaa:h`, kind: 'avulsa', replyId: null, jid: `x${i}@s.whatsapp.net`, text: 'x', address: `x${i}@s.whatsapp.net`, quotedId: null, auto: true })
+      repo.sends.transition(send.id, 1, ['queued'], 'sent', { sentAt: NOW })
+    }
+    await withFollowups([item(FU, '5547999998888', true, 'Oi! Como foi a semana?')])
+    await drain(90_000)
+    expect(sentCount()).toBe(0)
+    expect(repo.followups.get(FU)!.autoAt).toBe(local(25, 9, 7))
+    repo.followups.setAutoAt(FU, null)
+    // a linha de estado (direto, sem a volta que marca de novo para amanhã) leva o limite salvo
+    expect(service.autoFollowups.view(repo.followups.get(FU)!)).toMatchObject({ state: 'scheduled', wait: 'daily_cap', perDay: 3 })
+    // subir o limite para 4: sem horário marcado, sai hoje
+    await service.saveSettings({ autoFollowupsPerDay: 4 })
+    await drain(90_000)
+    expect(sentCount()).toBe(1)
+  })
+
   it('teto por hora do WhatsApp cheio: o automático espera sem pôr na fila (nunca expira lá)', async () => {
     await startOpen()
     for (let i = 0; i < 40; i++) service.limiters.wa_send.record()

@@ -140,6 +140,8 @@ export interface WhatsAppClientDeps {
    * Brasília). `true`/`false` = dentro/fora dela agora; null = vale o horário de envio do app.
    */
   ownSendWindow?: (s: SendRow) => boolean | null
+  /** v0.18.0: tempo de "Pausa maior" que este envio passou na fila (não conta nos 10 min máximos de fila) */
+  queueGraceMs?: (s: SendRow) => number
 }
 
 /** outro envio ainda em andamento: este espera 15 s, sem gastar tentativa (o envio expira se passar de 10 min na fila) */
@@ -1890,7 +1892,13 @@ export class WhatsAppClient extends EventEmitter {
       return why !== null
     }
     if (guarded(['queued'])) return
-    if (clock.now() - s.queuedAt > SEND_LIMITS.queuedMaxMs) return expire(['queued'], 'mais de 10 min na fila')
+    let grace = 0
+    try {
+      grace = Math.max(0, this.deps.queueGraceMs?.(s) ?? 0)
+    } catch {
+      grace = 0
+    }
+    if (clock.now() - s.queuedAt > SEND_LIMITS.queuedMaxMs + grace) return expire(['queued'], 'mais de 10 min na fila')
     // fora do horário de envio (sem "Forçar envio"): expira, nunca espera para sair depois
     const outsideHours = (from: Array<'queued' | 'typing'>) => {
       let own: boolean | null = null

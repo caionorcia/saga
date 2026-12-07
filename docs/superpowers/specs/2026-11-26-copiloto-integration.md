@@ -1017,3 +1017,29 @@ Copiloto nos grupos coletivos que aceitam resposta.
 - Nada sai sem o clique em Enviar. O envio é à mão e não conta no limite dos automáticos. Continuam valendo o horário, o ritmo, os tetos por hora e por dia do envio e o freio.
 - O Copiloto não recebe aviso: o item continua "enviando" até sair (`sent`) ou ser recusado.
 - Se o automático já estiver na fila ou saindo, o botão recusa e o envio não é alterado.
+
+## SagaZap 0.18.0: pausas maiores e limite diário configurável
+
+Sem mudança no contrato com o Copiloto (nenhuma ação nova nem campo novo no webhook).
+
+- **Pausas maiores (fila de envio do WhatsApp).** Ligadas por padrão. Depois de N envios seguidos (N sorteado entre um
+  mínimo e um máximo, padrão 10–15, faixa 5–50), a fila para por uma duração sorteada (padrão 3–6 min, faixa 1–30 min).
+  Vale para **todos** os envios do número do mentor (confirmados, follow-ups automáticos, campanhas, conversas): a trava
+  fica no limitador `wa_send`, então os automáticos (`limiterAt`) também esperam. Intervalo normal (30–90 s), tetos
+  (40/h, 200/dia), "digitando…" e freio não mudam.
+- **Sequência.** Volta a zero quando a pausa começa e quando a fila fica parada pelo menos o mínimo da pausa (pausa
+  natural; nunca menos de 3 min 15 s, mais que o maior intervalo normal do aquecimento, senão um intervalo comum zeraria
+  a conta). A pausa conta a partir do fim do envio que a disparou.
+- **Gravado.** Sequência, alvo sorteado e pausa em andamento ficam em `settings` (`limiter:wa_send:break`), como os
+  registros do limitador: reiniciar o app não zera. Relógio que voltou: a pausa nunca passa do máximo a partir de agora.
+- **Nunca derruba envio.** O tempo de pausa que um envio passou na fila não conta nos 10 min máximos de fila. Na tela: a
+  barra mostra "Pausa de segurança: volta às HH:MM" (`AppState.sendBreakUntil`) e o cartão "Na fila — pausa de
+  segurança, volta às HH:MM" (`SendView.waitingFor = 'break'`).
+- **Limite diário dos follow-ups automáticos.** Antes fixo em 30 (`FOLLOWUP_AUTO.perDay`, agora só o padrão);
+  configurável de 1 a 100 (`autoFollowupsPerDay`), com aviso acima de 50. Os textos usam o valor salvo
+  (`FollowupAuto.perDay` na linha "limite de N por dia", `CopilotoStatus.autoFollowupsPerDay` nas Configurações). O que
+  já foi marcado para amanhã continua marcado ao subir o limite. Campanhas: 40/dia, sem mudança.
+- **Configurações.** `sendBreaks: { enabled, everyMin, everyMax, pauseMinMin, pauseMaxMin }` e `autoFollowupsPerDay`,
+  validados no guarda do IPC e no `SettingsStore` (inteiros, faixas, mínimo ≤ máximo; o resto é recusado sem gravar
+  nada) e incluídos na cópia de segurança.
+- **Registro.** `send_break`: só quantos envios seguidos e a duração em segundos; nunca texto, telefone ou nome.

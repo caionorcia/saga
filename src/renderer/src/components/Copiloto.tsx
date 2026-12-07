@@ -166,7 +166,7 @@ export function CopilotoSection() {
         <p className="help check-help">
           As mensagens que você escreve no Copiloto saem sozinhas, sem abrir a conversa (só as que vierem marcadas para
           confirmação esperam você), no horário de envio e com as travas de sempre (30 dias, ritmo, até{' '}
-          {FOLLOWUP_AUTO.perDay} por dia). Fora do horário de envio, saem na abertura do próximo horário.
+          {st.autoFollowupsPerDay ?? FOLLOWUP_AUTO.perDay} por dia). Fora do horário de envio, saem na abertura do próximo horário.
         </p>
         {st.autoFollowups && st.autoFollowupsQueue && st.autoFollowupsQueue.count > 0 && (
           <p className="help" role="status">
@@ -183,6 +183,7 @@ export function CopilotoSection() {
         {adoptFuAsk !== null && (
           <AdoptFollowupsDialog
             n={adoptFuAsk}
+            perDay={st.autoFollowupsPerDay ?? FOLLOWUP_AUTO.perDay}
             onClose={() => setAdoptFuAsk(null)}
             onChoose={(all) => {
               setAdoptFuAsk(null)
@@ -448,7 +449,21 @@ export function autoFollowupsQueueLine(q: { count: number; nextAt: number | null
 }
 
 /** v0.15.2: "Enviar automaticamente também as N mensagens do Copiloto que estão esperando?" (Sim / Só as novas). */
-export function AdoptFollowupsDialog({ n, onClose, onChoose }: { n: number; onClose: () => void; onChoose: (all: boolean) => void }) {
+export function AdoptFollowupsDialog({ n, perDay, onClose, onChoose }: { n: number; perDay?: number; onClose: () => void; onChoose: (all: boolean) => void }) {
+  // v0.18.0: o limite diário configurado (sem ele na chamada, lido das configurações)
+  const [loaded, setLoaded] = useState<number | null>(null)
+  useEffect(() => {
+    if (perDay !== undefined) return
+    let alive = true
+    window.saga
+      .getSettings()
+      .then((s) => alive && typeof s.autoFollowupsPerDay === 'number' && setLoaded(s.autoFollowupsPerDay))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [perDay])
+  const limit = perDay ?? loaded ?? FOLLOWUP_AUTO.perDay
   const question =
     n === 1 ? 'Enviar automaticamente também a mensagem do Copiloto que está esperando?' : `Enviar automaticamente também as ${n} mensagens do Copiloto que estão esperando?`
   return (
@@ -457,7 +472,7 @@ export function AdoptFollowupsDialog({ n, onClose, onChoose }: { n: number; onCl
         <h2 id="adopt-followups-title">{question}</h2>
         <p className="muted small">
           São as que você escreveu no Copiloto e que ainda não foram enviadas, recusadas nem tentadas aqui. Saem com as
-          mesmas travas: no horário de envio, uma por vez com o intervalo normal, até {FOLLOWUP_AUTO.perDay} por dia, e cada
+          mesmas travas: no horário de envio, uma por vez com o intervalo normal, até {limit} por dia, e cada
           uma pode ser cancelada com “Não enviar” na conversa.
         </p>
         <div className="dialog-actions">

@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import type { Repo } from './db/repo'
 import type { SendOptions } from '../shared/send'
 import { DEFAULT_SEND_SCHEDULE, cloneSchedule, isValidSchedule, type SendSchedule } from '../shared/sendHours'
+import { AUTO_FOLLOWUPS_PER_DAY, DEFAULT_SEND_BREAKS, cloneSendBreaks, isValidAutoPerDay, isValidSendBreaks, type SendBreaks } from '../shared/sendBreaks'
 import { GEMINI_MODELS_URL, MISTRAL_MODELS_URL } from './ai/freeProviders'
 import { DEFAULT_CLAUDE_MODEL, DEFAULT_GROQ_MODEL, SETTING_CLAUDE_MODEL, SETTING_GROQ_MODEL } from './ai/llm'
 
@@ -34,6 +35,10 @@ export interface Settings {
   sendQuoteInGroups: boolean
   /** v0.4.1: "Horário de envio" (padrão: ligado, segunda a sexta, 09:00–18:00, no fuso do computador) */
   sendSchedule: SendSchedule
+  /** v0.18.0: "Pausas maiores" na fila de envio (padrão: ligadas, a cada 10–15 envios, 3–6 min) */
+  sendBreaks: SendBreaks
+  /** v0.18.0: follow-ups automáticos do Copiloto por dia (padrão 30, de 1 a 100) */
+  autoFollowupsPerDay: number
 }
 
 /** Campos ausentes ficam como estão; chave `''` apaga a chave. */
@@ -55,6 +60,8 @@ export interface SettingsPatch {
   sendMarkRead?: boolean
   sendQuoteInGroups?: boolean
   sendSchedule?: SendSchedule
+  sendBreaks?: SendBreaks
+  autoFollowupsPerDay?: number
 }
 
 /** Cifra do sistema (no app, o `safeStorage` do Electron). Injetada para o core não depender do Electron. */
@@ -90,14 +97,16 @@ const K = {
   sendTyping: 'settings.sendTyping',
   sendMarkRead: 'settings.sendMarkRead',
   sendQuoteInGroups: 'settings.sendQuoteInGroups',
-  sendSchedule: 'settings.sendSchedule'
+  sendSchedule: 'settings.sendSchedule',
+  sendBreaks: 'settings.sendBreaks',
+  autoFollowupsPerDay: 'settings.autoFollowupsPerDay'
 } as const
 
 /** Opções do envio direto: ligadas até o mentor desligar. */
 const SEND_FLAGS = ['directSend', 'sendTyping', 'sendMarkRead', 'sendQuoteInGroups'] as const
 
 /** Configurações que vão na cópia de segurança (nada de chaves nem do que só vale neste computador). */
-const BACKUP_FIELDS = ['provider', 'transcriber', 'dailyCapUsd', 'claudeModel', 'groqModel', 'theme', 'sendSchedule'] as const
+const BACKUP_FIELDS = ['provider', 'transcriber', 'dailyCapUsd', 'claudeModel', 'groqModel', 'theme', 'sendSchedule', 'sendBreaks', 'autoFollowupsPerDay'] as const
 
 const KEY_FIELDS: Record<KeyKind, 'groqKey' | 'claudeKey' | 'openaiKey' | 'geminiKey' | 'mistralKey'> = {
   groq: 'groqKey',
@@ -129,8 +138,30 @@ export class SettingsStore {
       theme: this.theme(),
       keys: Object.fromEntries(KEY_KINDS.map((k) => [k, this.hasKey(k)])) as Record<KeyKind, boolean>,
       ...this.sendFlags(),
-      sendSchedule: this.sendSchedule()
+      sendSchedule: this.sendSchedule(),
+      sendBreaks: this.sendBreaks(),
+      autoFollowupsPerDay: this.autoFollowupsPerDay()
     }
+  }
+
+  /** v0.18.0: as pausas maiores salvas (padrão: ligadas, 10–15 envios, 3–6 min); um valor ilegível volta ao padrão. */
+  sendBreaks(): SendBreaks {
+    const raw = this.repo.getSetting(K.sendBreaks)
+    if (raw) {
+      try {
+        const v: unknown = JSON.parse(raw)
+        if (isValidSendBreaks(v)) return cloneSendBreaks(v)
+      } catch {
+        // ilegível: padrão
+      }
+    }
+    return cloneSendBreaks(DEFAULT_SEND_BREAKS)
+  }
+
+  /** v0.18.0: o limite diário dos follow-ups automáticos do Copiloto (padrão 30); fora da faixa volta ao padrão. */
+  autoFollowupsPerDay(): number {
+    const v = Number(this.repo.getSetting(K.autoFollowupsPerDay) ?? NaN)
+    return isValidAutoPerDay(v) ? v : AUTO_FOLLOWUPS_PER_DAY.default
   }
 
   /** O horário de envio salvo (padrão: ligado, Seg–Sex 09:00–18:00); um valor ilegível volta ao padrão. */
@@ -203,7 +234,11 @@ export class SettingsStore {
       if (opts.onlyMissing && this.repo.getSetting(K[f]) !== null) continue
       try {
         const patch: SettingsPatch =
-          f === 'dailyCapUsd' ? { dailyCapUsd: Number(raw) } : f === 'sendSchedule' ? { sendSchedule: JSON.parse(raw) } : ({ [f]: raw } as SettingsPatch)
+          f === 'dailyCapUsd' || f === 'autoFollowupsPerDay'
+            ? ({ [f]: Number(raw) } as SettingsPatch)
+            : f === 'sendSchedule' || f === 'sendBreaks'
+              ? ({ [f]: JSON.parse(raw) } as SettingsPatch)
+              : ({ [f]: raw } as SettingsPatch)
         this.save(patch)
         n++
       } catch {
@@ -237,6 +272,14 @@ export class SettingsStore {
     if (patch.sendSchedule !== undefined) {
       if (!isValidSchedule(patch.sendSchedule)) throw new InvalidSettingError('sendSchedule')
       writes.push([K.sendSchedule, JSON.stringify(cloneSchedule(patch.sendSchedule))])
+    }
+    if (patch.sendBreaks !== undefined) {
+      if (!isValidSendBreaks(patch.sendBreaks)) throw new InvalidSettingError('sendBreaks')
+      writes.push([K.sendBreaks, JSON.stringify(cloneSendBreaks(patch.sendBreaks))])
+    }
+    if (patch.autoFollowupsPerDay !== undefined) {
+      if (!isValidAutoPerDay(patch.autoFollowupsPerDay)) throw new InvalidSettingError('autoFollowupsPerDay')
+      writes.push([K.autoFollowupsPerDay, String(patch.autoFollowupsPerDay)])
     }
     if (patch.startWithWindows !== undefined) writes.push([K.startWithWindows, patch.startWithWindows ? '1' : '0'])
     for (const f of SEND_FLAGS) {

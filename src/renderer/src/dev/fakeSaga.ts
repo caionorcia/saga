@@ -3,6 +3,7 @@
  * Usado pelos testes e pela pré-visualização no navegador (`npm run preview:ui`); nunca no app real.
  */
 import { DEFAULT_SEND_SCHEDULE, cloneSchedule, isWithinSendHours, outsideHoursText, sendHoursInfo } from '../../../shared/sendHours'
+import { AUTO_FOLLOWUPS_PER_DAY, DEFAULT_SEND_BREAKS, cloneSendBreaks } from '../../../shared/sendBreaks'
 import { loadDemo, loadDemoFeedback, loadDemoReplyFeedback, type DemoContact, type DemoFeedback, type DemoReplyFeedback } from '../../../core/demo'
 import type { GroupAnswer, ReplyDecision } from '../../../shared/feedback'
 import { GROUP_ANSWER_MAX_MEMBERS } from '../../../shared/triage'
@@ -116,6 +117,13 @@ export interface FakeOptions {
   membership?: boolean
   /** v0.12.0: Copiloto ligado com um grupo tirado do Copiloto à mão; padrão: nenhum */
   excluded?: boolean
+  /**
+   * v0.18.0: a fila de envio numa "Pausa maior" (a barra mostra "Pausa de segurança: volta às HH:MM" e os envios na fila
+   * esperam); padrão: sem pausa
+   */
+  sendBreak?: boolean
+  /** v0.18.0: o limite diário dos follow-ups automáticos salvo (padrão 30; acima de 50 mostra o aviso) */
+  autoPerDay?: number
 }
 
 const EXTRA_SUGGESTION = 'Combinado! Qualquer coisa me avisa por aqui.'
@@ -243,8 +251,12 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     sendTyping: true,
     sendMarkRead: true,
     sendQuoteInGroups: true,
-    sendSchedule: cloneSchedule(DEFAULT_SEND_SCHEDULE)
+    sendSchedule: cloneSchedule(DEFAULT_SEND_SCHEDULE),
+    sendBreaks: cloneSendBreaks(DEFAULT_SEND_BREAKS),
+    autoFollowupsPerDay: opts.autoPerDay ?? AUTO_FOLLOWUPS_PER_DAY.default
   }
+  /** v0.18.0: fim da pausa maior simulada (null = sem pausa) */
+  const breakUntil = opts.sendBreak ? now + 4 * 60_000 + 30_000 : null
   /** o relógio do horário de envio (parado: ver `outsideHours`) */
   const hoursNow = (() => {
     const d = new Date(now)
@@ -455,9 +467,11 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     if (same && ['queued', 'typing', 'sending', 'sent'].includes(same.status)) return { ok: true, send: { ...same } }
     const list = sends.get(jid) ?? []
     const now = Date.now()
-    const eta = opts.sendEtaMs ?? 42_000
-    const sv: SendView = same ?? { id: ++sendSeq, jid, ...k, text, status: 'queued', queuedAt: now, etaAt: now + eta, waitingFor: null, sentAt: null, error: null }
-    Object.assign(sv, { status: 'queued', queuedAt: now, etaAt: now + eta, sentAt: null, error: null })
+    const inBreak = breakUntil !== null && breakUntil > now && settings.sendBreaks.enabled
+    const eta = inBreak ? breakUntil - now : (opts.sendEtaMs ?? 42_000)
+    const waitingFor = inBreak ? ('break' as const) : null
+    const sv: SendView = same ?? { id: ++sendSeq, jid, ...k, text, status: 'queued', queuedAt: now, etaAt: now + eta, waitingFor, sentAt: null, error: null }
+    Object.assign(sv, { status: 'queued', queuedAt: now, etaAt: now + eta, waitingFor, sentAt: null, error: null })
     if (!same) sends.set(jid, [sv, ...list])
     if (opts.sendAutoAdvance !== false) {
       setTimeout(() => {
@@ -474,7 +488,8 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     const visible = demo.filter((c) => !hidden.has(c.jid))
     const awaiting = visible.filter(needsReplyOf).length
     const withAlerts = visible.filter((c) => activeAlerts(c.jid).length > 0).length
-    return { ...state, triage: { awaiting, withAlerts }, sendHours: settings.directSend ? outsideHoursNow() : null }
+    const pause = breakUntil !== null && breakUntil > Date.now() && settings.sendBreaks.enabled && settings.directSend ? breakUntil : null
+    return { ...state, triage: { awaiting, withAlerts }, sendHours: settings.directSend ? outsideHoursNow() : null, sendBreakUntil: pause }
   }
   const emitState = () => stateListeners.forEach((l) => l(snapshot()))
   const record = <T>(method: string, args: unknown[], value: T): T => {
@@ -638,6 +653,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     campaignsAdoptable: 0,
     followupsAdoptable: 0,
     autoFollowupsQueue: { count: 0, nextAt: null },
+    autoFollowupsPerDay: opts.autoPerDay ?? AUTO_FOLLOWUPS_PER_DAY.default,
     groupRepair: null,
     groupRepairPending: false,
     senderRepair: null,
@@ -1084,7 +1100,8 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         if (k.endsWith('Key')) settings.keys[k.replace('Key', '') as keyof SettingsView['keys']] = !!v
         else (settings as unknown as Record<string, unknown>)[k] = v
       }
-      if (patch.sendSchedule !== undefined || patch.directSend !== undefined) emitState()
+      if (patch.sendSchedule !== undefined || patch.directSend !== undefined || patch.sendBreaks !== undefined) emitState()
+      if (patch.autoFollowupsPerDay !== undefined) copiloto.autoFollowupsPerDay = patch.autoFollowupsPerDay
       return { ok: true, settings: { ...settings, keys: { ...settings.keys } } }
     },
     testKey: async (_kind, key) => key.trim().length >= 8,
@@ -1380,7 +1397,7 @@ export async function installFakeSaga(): Promise<void> {
   if (patch.conn === 'waiting_retry' && patch.retryAt === undefined) patch.retryAt = Date.now() + 2 * 60_000
   const t = params.get('theme')
   const theme = t === 'light' || t === 'dark' || t === 'system' ? t : undefined
-  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', campaign: params.get('campaign') === 'auto' || params.get('campaign') === 'brake' ? (params.get('campaign') as 'auto' | 'brake') : params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
+  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', sendBreak: params.get('break') === '1', ...(params.get('perday') ? { autoPerDay: Number(params.get('perday')) } : {}), campaign: params.get('campaign') === 'auto' || params.get('campaign') === 'brake' ? (params.get('campaign') as 'auto' | 'brake') : params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
   window.saga = ctl.api
   window.__sagaFake = ctl
 }

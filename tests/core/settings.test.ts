@@ -44,8 +44,63 @@ describe('SettingsStore', () => {
       sendMarkRead: true,
       sendQuoteInGroups: true,
       // v0.4.1: horário de envio ligado, segunda a sexta, 09:00–18:00
-      sendSchedule: DEFAULT_SEND_SCHEDULE
+      sendSchedule: DEFAULT_SEND_SCHEDULE,
+      // v0.18.0: pausas maiores ligadas (a cada 10–15 envios, 3–6 min) e 30 automáticos por dia
+      sendBreaks: { enabled: true, everyMin: 10, everyMax: 15, pauseMinMin: 3, pauseMaxMin: 6 },
+      autoFollowupsPerDay: 30
     })
+  })
+
+  it('v0.18.0: pausas maiores e limite diário: salva o válido, recusa o inválido sem gravar nada', () => {
+    const st = new SettingsStore(repo, fakeCipher())
+    const custom = { enabled: false, everyMin: 5, everyMax: 50, pauseMinMin: 1, pauseMaxMin: 30 }
+    st.save({ sendBreaks: custom, autoFollowupsPerDay: 12 })
+    expect(st.get()).toMatchObject({ sendBreaks: custom, autoFollowupsPerDay: 12 })
+    expect(st.sendBreaks()).toEqual(custom)
+    expect(st.autoFollowupsPerDay()).toBe(12)
+    const bads: unknown[] = [
+      { ...custom, everyMin: 4 },
+      { ...custom, everyMax: 51 },
+      { ...custom, everyMin: 20, everyMax: 10 },
+      { ...custom, pauseMinMin: 0 },
+      { ...custom, pauseMaxMin: 31 },
+      { ...custom, pauseMinMin: 7, pauseMaxMin: 6 },
+      { ...custom, everyMin: 10.5 },
+      { ...custom, enabled: 'sim' },
+      { ...custom, extra: 1 },
+      { enabled: true },
+      null,
+      '10-15'
+    ]
+    for (const b of bads) {
+      expect(() => st.save({ sendBreaks: b as any, theme: 'dark' })).toThrow(/sendBreaks/)
+    }
+    for (const n of [0, 101, 2.5, -1, NaN, '30']) {
+      expect(() => st.save({ autoFollowupsPerDay: n as any, theme: 'dark' })).toThrow(/autoFollowupsPerDay/)
+    }
+    // nada do pedido inválido foi gravado (nem o tema)
+    expect(st.get()).toMatchObject({ sendBreaks: custom, autoFollowupsPerDay: 12, theme: 'system' })
+    st.save({ autoFollowupsPerDay: 100 })
+    expect(st.autoFollowupsPerDay()).toBe(100)
+    st.save({ autoFollowupsPerDay: 1 })
+    expect(st.autoFollowupsPerDay()).toBe(1)
+    // valor ilegível no banco: volta ao padrão
+    repo.setSetting('settings.sendBreaks', '{quebrado')
+    repo.setSetting('settings.autoFollowupsPerDay', '500')
+    expect(st.get()).toMatchObject({ sendBreaks: { enabled: true, everyMin: 10, everyMax: 15, pauseMinMin: 3, pauseMaxMin: 6 }, autoFollowupsPerDay: 30 })
+  })
+
+  it('v0.18.0: pausas e limite vão na cópia de segurança e voltam validados', () => {
+    const st = new SettingsStore(repo, fakeCipher())
+    st.save({ sendBreaks: { enabled: true, everyMin: 8, everyMax: 9, pauseMinMin: 2, pauseMaxMin: 4 }, autoFollowupsPerDay: 45 })
+    const out = st.exportable()
+    expect(JSON.parse(out.sendBreaks)).toEqual({ enabled: true, everyMin: 8, everyMax: 9, pauseMinMin: 2, pauseMaxMin: 4 })
+    expect(out.autoFollowupsPerDay).toBe('45')
+    const other = new SettingsStore(new Repo(openDb(':memory:')), fakeCipher())
+    expect(other.restore({ ...out, autoFollowupsPerDay: '999' }, { onlyMissing: false })).toBeGreaterThan(0)
+    expect(other.get().sendBreaks).toEqual({ enabled: true, everyMin: 8, everyMax: 9, pauseMinMin: 2, pauseMaxMin: 4 })
+    // inválido na cópia: fica o atual
+    expect(other.get().autoFollowupsPerDay).toBe(30)
   })
 
   it('envio direto: liga/desliga cada opção; recusa valor que não é sim/não', () => {

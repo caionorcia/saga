@@ -6,6 +6,7 @@ import { DiagnosticsActions } from './Diagnostics'
 import { KnowledgeBaseSection } from './KnowledgeBase'
 import { BackupSection } from './Backup'
 import { CopilotoSection } from './Copiloto'
+import { SendPacingSection } from './SendPacing'
 import { UpdateNotice } from './UpdateNotice'
 import { THEME_LABELS, setThemePref, useTheme } from '../theme'
 import {
@@ -247,7 +248,7 @@ export function Settings({ focus }: { focus?: { id: string; seq: number } | null
             <AlertQualitySection />
           </Group>
 
-          <Group id="cfg-envio" title="Envio de mensagens" desc="O botão Enviar nas sugestões e os dias e horários em que o SagaZap pode enviar.">
+          <Group id="cfg-envio" title="Envio de mensagens" desc="O botão Enviar nas sugestões, os dias e horários em que o SagaZap pode enviar, as pausas e os limites.">
             <section className="s-card" aria-labelledby="send-title-settings">
               <h3 id="send-title-settings">Envio direto</h3>
               <label className="check">
@@ -278,6 +279,7 @@ export function Settings({ focus }: { focus?: { id: string; seq: number } | null
               </fieldset>
             </section>
             <SendHoursSection schedule={s.sendSchedule} disabled={!s.directSend} onSave={(v) => save({ sendSchedule: v })} />
+            <SendPacingSection breaks={s.sendBreaks} perDay={s.autoFollowupsPerDay} disabled={!s.directSend} onSave={(p) => save(p)} />
           </Group>
 
           <CopilotoSection />

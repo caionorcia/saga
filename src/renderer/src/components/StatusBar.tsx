@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AppState } from '../../../shared/api'
 import { UpdateNotice } from './UpdateNotice'
 import { setThemePref, toggledTheme, useTheme } from '../theme'
-import { connectionLabel, downloadProgress, formatUsd, needsManualReconnect, transcribeChip } from '../format'
+import { connectionLabel, downloadProgress, formatUsd, needsManualReconnect, sendBreakText, transcribeChip } from '../format'
 
 interface Props {
   state: AppState
@@ -58,6 +58,14 @@ export function StatusBar({ state, onOpenSettings, settingsOpen, onShowAwaiting,
           >
             Fora do horário de envio
           </button>
+        )}
+        {state.sendBreakUntil != null && (
+          <span
+            className="chip chip-warn chip-break"
+            title="Depois de alguns envios seguidos, o SagaZap faz uma pausa maior para proteger o seu número. As mensagens na fila esperam e saem depois."
+          >
+            {sendBreakText(state.sendBreakUntil)}
+          </span>
         )}
       </div>
 

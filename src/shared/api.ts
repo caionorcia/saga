@@ -121,6 +121,8 @@ export interface AppState {
    * (clique abre Configurações › Envio direto). null/ausente = dentro do horário, sem horário ou envio desligado
    */
   sendHours?: SendHoursInfo | null
+  /** v0.18.0: a fila de envio está numa "Pausa maior" até (epoch ms): a barra mostra "Pausa de segurança: volta às HH:MM" */
+  sendBreakUntil?: number | null
   /** v0.10.0: modo de teste dos follow-ups ligado até (epoch ms): a interface mostra a faixa de aviso */
   followupTestUntil?: number | null
   /** v0.15.0: as campanhas automáticas estão pausadas pelo freio (a barra mostra o aviso com "Liberar") */

@@ -267,12 +267,19 @@ function etaText(ms: number): string {
   return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`
 }
 
+/** v0.18.0: a etiqueta da barra de status durante uma "Pausa maior" da fila de envio. */
+export function sendBreakText(until: number): string {
+  return `Pausa de segurança: volta às ${formatTime(until)}`
+}
+
 /** O que o cartão mostra sobre o envio (v0.4.0). */
 export function sendStatusText(s: import('../../shared/send').SendView, now = Date.now()): string {
   switch (s.status) {
     case 'queued':
       if (s.waitingFor === 'paused') return 'Na fila — pausado (clique em Retomar no topo)'
       if (s.waitingFor === 'connection') return 'Na fila — esperando o WhatsApp conectar'
+      // v0.18.0: pausa maior da fila (a mensagem espera, nunca é descartada)
+      if (s.waitingFor === 'break') return s.etaAt !== null && s.etaAt > now ? `Na fila — pausa de segurança, volta às ${formatTime(s.etaAt)}` : 'Na fila — pausa de segurança'
       if (s.etaAt === null || s.etaAt - now <= 0) return 'Na fila — envia já'
       return `Na fila — envia em ${etaText(s.etaAt - now)}`
     case 'typing':

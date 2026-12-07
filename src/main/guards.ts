@@ -11,6 +11,7 @@ import { SEARCH_KINDS, SEARCH_LIMITS, SEARCH_PERIODS } from '../shared/search'
 import { BACKUP_PASSWORD_MAX, BACKUP_PASSWORD_MIN } from '../shared/backup'
 import { DRAFT_ID_RE, SEND_LIMITS } from '../shared/send'
 import { isValidSchedule } from '../shared/sendHours'
+import { isValidAutoPerDay, isValidSendBreaks } from '../shared/sendBreaks'
 import { CAMPAIGN_LIMITS, CONVO_LIMITS, COPILOTO_URL_MAX, FOLLOWUP_LIMITS, type CampaignAction, type ConvoAction } from '../shared/copiloto'
 import { isMembershipKey, isTeamKey } from '../shared/membership'
 
@@ -125,7 +126,10 @@ const SETTINGS_FIELDS: Record<string, (v: unknown) => boolean> = {
   sendTyping: isBool,
   sendMarkRead: isBool,
   sendQuoteInGroups: isBool,
-  sendSchedule: isValidSchedule
+  sendSchedule: isValidSchedule,
+  // v0.18.0: pausas maiores e limite diário dos automáticos (mesma validação do serviço)
+  sendBreaks: isValidSendBreaks,
+  autoFollowupsPerDay: isValidAutoPerDay
 }
 
 /** Papel e/ou "Usar" de um arquivo da base (pelo menos um dos dois). */

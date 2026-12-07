@@ -76,8 +76,11 @@ export interface SendView {
   queuedAt: number
   /** só em `queued`: estimativa de quando sai (epoch ms; a contagem regressiva do cartão) */
   etaAt: number | null
-  /** só em `queued`: por que ainda não sai (pausado, sem conexão); null = está só esperando a vez */
-  waitingFor: 'paused' | 'connection' | null
+  /**
+   * só em `queued`: por que ainda não sai (pausado, sem conexão, v0.18.0 `break` = pausa de segurança da fila, volta em
+   * `etaAt`); null = está só esperando a vez
+   */
+  waitingFor: 'paused' | 'connection' | 'break' | null
   /** epoch ms (horário do WhatsApp quando conferido na conversa) */
   sentAt: number | null
   /** motivo curto (sem conteúdo de mensagens) em `failed`/`unknown`/`expired` */

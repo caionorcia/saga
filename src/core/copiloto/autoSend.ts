@@ -10,8 +10,8 @@
  *   permitido + um atraso sorteado de 7 a 25 min, gravado no banco (reiniciar não sorteia de novo nem envia na abertura;
  *   o app fechado nessa hora envia depois de abrir, com as mesmas regras). Vários itens seguem o intervalo normal: só
  *   um envio automático por vez, e só quando nenhum outro envio está na fila.
- * - **Limite próprio:** 30 envios automáticos por dia (dia do computador, contado no banco); o excedente fica para o
- *   próximo dia, com o mesmo atraso sorteado.
+ * - **Limite próprio:** 30 envios automáticos por dia (v0.18.0: configurável de 1 a 100 em Configurações › Envio de
+ *   mensagens; dia do computador, contado no banco); o excedente fica para o próximo dia, com o mesmo atraso sorteado.
  * - **Só com o WhatsApp conectado e estável** (de pé há 1 min, sem "Pausar tudo"); senão, espera.
  * - **Cancelados (v1.2.1):** antes de pôr cada automático na fila (sem gastar vaga do limitador nem ocupar a fila do
  *   WhatsApp), uma consulta nova do `followups_pending`; cancelado lá → não sai. Sem resposta válida → nada sai e TODOS
@@ -100,6 +100,8 @@ export interface AutoSendDeps {
   busy(): boolean
   /** quando o limitador do WhatsApp libera o próximo envio (epoch ms) */
   limiterAt(now: number): number
+  /** v0.18.0: o limite diário configurado (Configurações › Envio de mensagens); ausente = `FOLLOWUP_AUTO.perDay` (30) */
+  perDay?(): number
   /** v1.2.1: consulta nova ao Copiloto (fila de uma requisição por vez); os cancelados já saem daqui */
   checkCancelled(id: string): Promise<'ok' | 'cancelled' | 'unavailable'>
   /** a confirmação interna e a fila da mensagem avulsa (o serviço) */
@@ -119,6 +121,17 @@ export class FollowupAutoSender {
 
   constructor(private readonly deps: AutoSendDeps) {}
 
+  /** O limite do dia (configurável, de 1 a 100; padrão 30). */
+  private perDay(): number {
+    try {
+      const n = this.deps.perDay?.()
+      if (typeof n === 'number' && Number.isInteger(n) && n >= 1) return n
+    } catch {
+      // configuração ilegível: o padrão
+    }
+    return FOLLOWUP_AUTO.perDay
+  }
+
   /** O envio (mais recente) que leva este follow-up. */
   private sendOf(f: FollowupRow): SendRow | null {
     const { repo } = this.deps
@@ -137,7 +150,7 @@ export class FollowupAutoSender {
   private dueItem(f: FollowupRow, now: number, today: number): boolean {
     if (f.status !== 'waiting' || !f.autoSend || f.autoOff || followupArrivedAt(f) < this.deps.enabledAt() || f.autoAttempts >= FOLLOWUP_AUTO.maxAttempts) return false
     const plan = autoPlan(this.deps.schedule(), now, f.autoAt, this.deps.rng)
-    return plan.due && today < FOLLOWUP_AUTO.perDay
+    return plan.due && today < this.perDay()
   }
 
   /**
@@ -199,6 +212,7 @@ export class FollowupAutoSender {
     let candidate: (FollowupRow & { jid: string }) | null = null
     const schedule = this.deps.schedule()
     const today = repo.sends.autoCountSince(localDayStart(now))
+    const perDay = this.perDay()
     for (const f of repo.followups.listAutoWaiting(this.deps.enabledAt())) {
       if (f.autoAttempts >= FOLLOWUP_AUTO.maxAttempts) {
         if (repo.followups.setAutoOff(f.id)) {
@@ -215,10 +229,10 @@ export class FollowupAutoSender {
         }
         continue
       }
-      if (today >= FOLLOWUP_AUTO.perDay) {
+      if (today >= perDay) {
         // o limite do dia acabou: o excedente fica para o próximo dia
         repo.followups.setAutoAt(f.id, nextDayAt(schedule, now, rng))
-        this.deps.diag('copiloto_auto', `limite de ${FOLLOWUP_AUTO.perDay} por dia: fica para amanhã`)
+        this.deps.diag('copiloto_auto', `limite de ${perDay} por dia: fica para amanhã`)
         changed = true
         continue
       }
@@ -243,8 +257,8 @@ export class FollowupAutoSender {
       else if (due && !this.deps.ready()) wait = 'connection'
       else if (due && now < this.deps.getBackoff().until) wait = 'copiloto'
       else if (due && this.deps.busy()) wait = 'busy'
-      else if (due && this.deps.repo.sends.autoCountSince(localDayStart(now)) >= FOLLOWUP_AUTO.perDay) wait = 'daily_cap'
-      return { state: 'scheduled', at: f.autoAt, wait, canCancel: true }
+      else if (due && this.deps.repo.sends.autoCountSince(localDayStart(now)) >= this.perDay()) wait = 'daily_cap'
+      return { state: 'scheduled', at: f.autoAt, wait, canCancel: true, ...(wait === 'daily_cap' ? { perDay: this.perDay() } : {}) }
     }
     const s = this.sendOf(f)
     if (!s?.auto) return null
