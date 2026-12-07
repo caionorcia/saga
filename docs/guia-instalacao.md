@@ -553,6 +553,19 @@ A equipe pode definir no Copiloto **quando** cada campanha sai: em quais dias da
 - **Grupos coletivos:** os grupos escolhidos em **Configurações › Copiloto da Saga › Grupos da mentoria** (Comunidade, Avisos, SOS Tráfego…) passam a mandar as mensagens (as novas e as dos últimos 30 dias) ao Copiloto, que liga cada uma ao mentorado pelo número de quem mandou. De quem não é mentorado nem da equipe vai só o nome do WhatsApp, nunca o número. Desses grupos não vão alertas, "Para responder" nem resumos. **Não enviar este grupo ao Copiloto** continua valendo para eles.
 - Em **Configurações › Copiloto da Saga** aparecem as linhas **Anexos: X enviados hoje, Y na fila** e **Grupos coletivos: N mensagens enviadas**.
 
+#### Grupos da equipe (versão 0.17.0)
+
+1. Abra **Configurações › Copiloto da Saga** e desça até **Grupos da equipe** (logo abaixo de **Grupos da mentoria**).
+2. Para cada um (**Financeiro**, **Mentores**, **Operações**, **Video Tasks**), procure o grupo pelo nome e escolha na lista. **Não usar** tira a escolha.
+
+O que acontece:
+
+- As mensagens desses grupos (as novas e as dos últimos 30 dias) vão ao Copiloto, como nos grupos coletivos. De quem não é mentorado nem da equipe vai só o nome do WhatsApp, nunca o número. Não geram alertas, "Para responder" nem resumos, e não entram na conferência dos grupos da mentoria.
+- **O Copiloto pode responder** nesses grupos e também no **Grupo de Avisos**. A resposta chega como as outras mensagens do Copiloto (aparece na conversa do grupo, com o nome de quem escreveu) e sai pelo seu WhatsApp com as mesmas travas de sempre: horário de envio, ritmo entre envios, limite por dia, freio, nunca duas vezes e só para grupo com mensagem de outra pessoa nos últimos 30 dias.
+- Nas comunidades e no SOS Tráfego o Copiloto só lê: uma resposta para eles nunca sai e volta para a equipe como "grupo só de leitura".
+- Se um grupo escolhido estiver em **Grupos que não vão ao Copiloto**, aparece o aviso "Este grupo está em 'Grupos que não vão ao Copiloto'. Tire de lá para as mensagens irem." Enquanto estiver lá, nada dele vai ao Copiloto e nenhuma resposta sai nele.
+- A linha **Grupos coletivos: N mensagens enviadas** conta os grupos da mentoria e os da equipe juntos.
+
 ## 5. O que significa a faixa de cima
 
 A faixa no topo mostra como o SagaZap está.

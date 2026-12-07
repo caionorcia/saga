@@ -3,7 +3,7 @@
  * Contrato: `docs/superpowers/specs/2026-11-26-copiloto-integration.md`. Sem dependências: core e interface importam.
  */
 
-import type { MembershipView } from './membership'
+import type { MembershipView, TeamGroupsView, TeamKey } from './membership'
 
 /** Caminho obrigatório do endereço (a função do Copiloto que recebe os eventos). */
 export const COPILOTO_PATH = '/functions/v1/sagazap-webhook'
@@ -208,6 +208,8 @@ export interface CopilotoStatus {
   autoFollowupsQueue: { count: number; nextAt: number | null }
   /** v0.11.0 (Adendo v1.4): a conferência dos grupos da mentoria (grupos escolhidos e o último resultado de cada) */
   membership: MembershipView
+  /** v0.17.0 (Adendo v3.1): os grupos da equipe (coletivos fora da conferência; o Copiloto pode responder neles) */
+  team?: TeamGroupsView
   /** v0.16.0 (Adendo v3.0): anexos que subiram ao Copiloto hoje (dia local) e quantos esperam (download ou subida) */
   media?: { uploadedToday: number; queued: number }
   /** v0.16.0: mensagens dos grupos coletivos já aceitas pelo Copiloto (só contagem) */
@@ -261,6 +263,8 @@ export interface CopilotoPatch {
   url?: string
   /** v0.12.0: "Não enviar este grupo ao Copiloto" (`excluded: false` desfaz) */
   excludeGroup?: { jid: string; excluded: boolean }
+  /** v0.17.0 (Adendo v3.1): escolhe (ou tira, com `jid: null`) um dos grupos da equipe */
+  teamGroup?: { key: TeamKey; jid: string | null }
   /** v0.15.0: "Enviar campanhas automaticamente" */
   autoCampaigns?: boolean
   /** v0.15.0: "Liberar" as campanhas automáticas pausadas pelo freio (só `true`) */
@@ -355,7 +359,13 @@ export const FOLLOWUP_REASON = {
   outside30: 'fora_30_dias',
   notFound: 'conversa_nao_encontrada',
   /** v0.16.0 (Adendo v3.0): o anexo do avulso não pôde ser baixado (expirou, grande demais, tipo não aceito) */
-  attachment: 'anexo_indisponivel'
+  attachment: 'anexo_indisponivel',
+  /** v0.17.0 (Adendo v3.1): resposta para um grupo coletivo que é só de leitura (as comunidades e o SOS Tráfego) */
+  readOnly: 'grupo_somente_leitura',
+  /** v0.17.0: resposta para um grupo coletivo que o mentor tirou do Copiloto à mão (a exclusão vale) */
+  excluded: 'grupo_excluido',
+  /** v0.17.0: onboarding/sumido num grupo coletivo (lá só vale o avulso) */
+  collectiveOnlyAvulso: 'grupo_coletivo_so_avulso'
 } as const
 
 /** Um follow-up, como a interface vê (o alvo do Copiloto não sai do processo principal). */
@@ -401,7 +411,9 @@ export const FOLLOWUP_TEXT = {
   outside30: 'O SagaZap só envia para quem mandou mensagem nos últimos 30 dias. Esta mensagem do Copiloto foi devolvida à equipe.',
   done: 'Esta mensagem do Copiloto já foi enviada, recusada ou cancelada.',
   notFound: 'Mensagem do Copiloto não encontrada.',
-  mediaPending: 'O anexo desta mensagem ainda está sendo baixado. Tente de novo em alguns segundos.'
+  mediaPending: 'O anexo desta mensagem ainda está sendo baixado. Tente de novo em alguns segundos.',
+  /** v0.17.0 (Adendo v3.1): o grupo coletivo ficou só de leitura ou foi tirado do Copiloto depois que a resposta chegou */
+  collectiveBlocked: 'Esta mensagem do Copiloto não pode sair neste grupo. Ela foi devolvida à equipe.'
 } as const
 
 export type FollowupOpenResult =
@@ -412,6 +424,8 @@ export type FollowupOpenResult =
 export function followupReasonText(reason: string | null): string | null {
   if (!reason) return null
   if (reason === FOLLOWUP_REASON.attachment) return 'o anexo não pôde ser baixado (indisponível, grande demais ou de um tipo não aceito)'
+  if (reason === FOLLOWUP_REASON.readOnly) return 'este grupo é só de leitura para o Copiloto (não recebe respostas)'
+  if (reason === FOLLOWUP_REASON.excluded) return "o grupo está em 'Grupos que não vão ao Copiloto'"
   if (reason === FOLLOWUP_REASON.outside30) return 'fora dos 30 dias (o mentorado não escreveu no último mês)'
   if (reason === FOLLOWUP_REASON.notFound) return 'conversa não encontrada neste computador'
   if (reason === FOLLOWUP_REASON.declined) return 'recusada por você'

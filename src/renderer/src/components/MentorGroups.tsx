@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
-import { MEMBERSHIP_TEXT, membershipLine, type MembershipGroupOption, type MembershipSlotView, type MembershipView } from '../../../shared/membership'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { MEMBERSHIP_TEXT, TEAM_TEXT, membershipLine, type MembershipGroupOption, type MembershipSlotView, type MembershipView, type TeamGroupsView, type TeamKey } from '../../../shared/membership'
+import type { CopilotoStatus } from '../../../shared/copiloto'
 import { Info } from './SettingsParts'
 
 const KIND_SUFFIX: Record<MembershipGroupOption['kind'], string> = { community: ' (comunidade)', announce: '', group: '' }
@@ -7,28 +8,41 @@ const KIND_SUFFIX: Record<MembershipGroupOption['kind'], string> = { community: 
 /** sem acento e minúsculas, para procurar pelo nome */
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
 
-function SlotPicker({ slot, groups, onPick }: { slot: MembershipSlotView; groups: MembershipGroupOption[]; onPick: (jid: string | null) => void }) {
+interface PickerProps {
+  /** prefixo dos ids e `data-testid` (`mgroup` na mentoria, `tgroup` na equipe) */
+  prefix: string
+  slotKey: string
+  label: string
+  jid: string | null
+  name: string | null
+  groups: MembershipGroupOption[]
+  noneLabel: string
+  onPick: (jid: string | null) => void
+  children?: ReactNode
+}
+
+function SlotPicker({ prefix, slotKey, label, jid, name, groups, noneLabel, onPick, children }: PickerProps) {
   const [q, setQ] = useState('')
-  const id = `mgroup-${slot.key}`
+  const id = `${prefix}-${slotKey}`
   const shown = useMemo(() => {
     const f = fold(q.trim())
     const list = f ? groups.filter((g) => fold(g.name).includes(f)) : groups
     // o escolhido fica na lista mesmo fora da busca (ou se a conta não estiver mais nele)
-    if (slot.jid && !list.some((g) => g.jid === slot.jid)) {
-      const cur = groups.find((g) => g.jid === slot.jid)
-      return [cur ?? { jid: slot.jid, name: slot.name ?? 'grupo escolhido (sem nome aqui)', kind: 'group' as const }, ...list]
+    if (jid && !list.some((g) => g.jid === jid)) {
+      const cur = groups.find((g) => g.jid === jid)
+      return [cur ?? { jid, name: name ?? 'grupo escolhido (sem nome aqui)', kind: 'group' as const }, ...list]
     }
     return list
-  }, [q, groups, slot.jid, slot.name])
+  }, [q, groups, jid, name])
   return (
-    <div className="mgroup" data-testid={`mgroup-${slot.key}`}>
+    <div className="mgroup" data-testid={`${prefix}-${slotKey}`}>
       <label htmlFor={id} className="mgroup-label">
-        {slot.label}
+        {label}
       </label>
       <div className="mgroup-pick">
-        <input type="search" placeholder="Procurar…" aria-label={`Procurar grupo para ${slot.label}`} value={q} onChange={(e) => setQ(e.target.value)} />
-        <select id={id} value={slot.jid ?? ''} onChange={(e) => onPick(e.target.value || null)}>
-          <option value="">Não conferir</option>
+        <input type="search" placeholder="Procurar…" aria-label={`Procurar grupo para ${label}`} value={q} onChange={(e) => setQ(e.target.value)} />
+        <select id={id} value={jid ?? ''} onChange={(e) => onPick(e.target.value || null)}>
+          <option value="">{noneLabel}</option>
           {shown.map((g) => (
             <option key={g.jid} value={g.jid}>
               {g.name}
@@ -37,22 +51,14 @@ function SlotPicker({ slot, groups, onPick }: { slot: MembershipSlotView; groups
           ))}
         </select>
       </div>
-      <p className="help mgroup-last" data-testid={`mgroup-last-${slot.key}`}>
-        {slot.jid ? (slot.last ? membershipLine(slot.last) : 'Ainda não conferido') : 'Não conferido'}
-      </p>
+      {children}
     </div>
   )
 }
 
-/**
- * v0.11.0 (Adendo v1.4): "Grupos da mentoria". O mentor escolhe qual grupo (ou comunidade) do WhatsApp é cada marca do
- * perfil no Copiloto; o SagaZap confere uma vez por dia e quando entra alguém. Só os mentorados do roster vão, em hash.
- */
-export function MentorGroups({ view, enabled, onView }: { view: MembershipView; enabled: boolean; onView: (v: MembershipView) => void }) {
+/** Os grupos e comunidades de que a conta participa (para as listas). */
+function useGroupOptions(): MembershipGroupOption[] {
   const [groups, setGroups] = useState<MembershipGroupOption[]>([])
-  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null)
-  const [busy, setBusy] = useState(false)
-
   useEffect(() => {
     let alive = true
     window.saga
@@ -63,6 +69,17 @@ export function MentorGroups({ view, enabled, onView }: { view: MembershipView; 
       alive = false
     }
   }, [])
+  return groups
+}
+
+/**
+ * v0.11.0 (Adendo v1.4): "Grupos da mentoria". O mentor escolhe qual grupo (ou comunidade) do WhatsApp é cada marca do
+ * perfil no Copiloto; o SagaZap confere uma vez por dia e quando entra alguém. Só os mentorados do roster vão, em hash.
+ */
+export function MentorGroups({ view, enabled, onView }: { view: MembershipView; enabled: boolean; onView: (v: MembershipView) => void }) {
+  const groups = useGroupOptions()
+  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null)
+  const [busy, setBusy] = useState(false)
 
   const pick = async (key: MembershipSlotView['key'], jid: string | null) => {
     setMsg(null)
@@ -102,7 +119,11 @@ export function MentorGroups({ view, enabled, onView }: { view: MembershipView; 
       </p>
       <div className="mgroups">
         {view.slots.map((s) => (
-          <SlotPicker key={s.key} slot={s} groups={groups} onPick={(jid) => void pick(s.key, jid)} />
+          <SlotPicker key={s.key} prefix="mgroup" slotKey={s.key} label={s.label} jid={s.jid} name={s.name} groups={groups} noneLabel="Não conferir" onPick={(jid) => void pick(s.key, jid)}>
+            <p className="help mgroup-last" data-testid={`mgroup-last-${s.key}`}>
+              {s.jid ? (s.last ? membershipLine(s.last) : 'Ainda não conferido') : 'Não conferido'}
+            </p>
+          </SlotPicker>
         ))}
       </div>
       <div className="export-row">
@@ -119,6 +140,58 @@ export function MentorGroups({ view, enabled, onView }: { view: MembershipView; 
         {msg?.text ?? (waiting ? 'Conferência pedida há pouco: dá para pedir de novo daqui a alguns minutos.' : ' ')}
       </p>
       {view.lastProblem && <p className="field-error small">{view.lastProblem}</p>}
+    </section>
+  )
+}
+
+/**
+ * v0.17.0 (Adendo v3.1, contrato v1.7 do Copiloto): "Grupos da equipe". As mensagens destes grupos vão ao Copiloto (de
+ * quem não é mentorado nem da equipe, só o nome) e o Copiloto pode responder neles. Fora da conferência dos mentorados;
+ * sem alertas nem resumos.
+ */
+export function TeamGroups({ view, onStatus }: { view: TeamGroupsView; onStatus: (s: CopilotoStatus) => void }) {
+  const groups = useGroupOptions()
+  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null)
+
+  const pick = async (key: TeamKey, jid: string | null) => {
+    setMsg(null)
+    try {
+      const r = await window.saga.copilotoSave({ teamGroup: { key, jid } })
+      if (r.ok) {
+        onStatus(r.status)
+        setMsg({ text: 'Salvo ✓', bad: false })
+      } else setMsg({ text: r.message, bad: true })
+    } catch {
+      setMsg({ text: 'Não foi possível salvar. Tente de novo.', bad: true })
+    }
+  }
+
+  return (
+    <section className="s-card" aria-labelledby="copiloto-tgroups-title" data-testid="copiloto-tgroups">
+      <h3 id="copiloto-tgroups-title">Grupos da equipe</h3>
+      <p className="help">
+        Escolha qual grupo do WhatsApp é cada um. As mensagens desses grupos vão para o Copiloto (de quem não é mentorado
+        nem da equipe, vai só o nome) e o Copiloto pode responder neles. Não geram alertas nem resumos.
+      </p>
+      <div className="mgroups">
+        {view.slots.map((s) => (
+          <SlotPicker key={s.key} prefix="tgroup" slotKey={s.key} label={s.label} jid={s.jid} name={s.name} groups={groups} noneLabel="Não usar" onPick={(jid) => void pick(s.key, jid)}>
+            {s.excluded && (
+              <p className="field-error small" data-testid={`tgroup-excluded-${s.key}`}>
+                {TEAM_TEXT.excluded}
+              </p>
+            )}
+          </SlotPicker>
+        ))}
+      </div>
+      <Info summary="O que vai para o Copiloto?">
+        As mensagens dos últimos 30 dias e as novas. De quem é mentorado ou da equipe, vai o telefone; das outras pessoas,
+        só o nome. As respostas do Copiloto saem pelo seu WhatsApp com as mesmas travas de sempre (horário de envio, ritmo e
+        limite por dia).
+      </Info>
+      <p className={`s-msg ${msg?.bad ? 'field-error small' : 'ok-text small'}`} role="status" aria-live="polite">
+        {msg?.text ?? ' '}
+      </p>
     </section>
   )
 }

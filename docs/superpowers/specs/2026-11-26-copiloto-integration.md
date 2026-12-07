@@ -952,3 +952,61 @@ Os 4 grupos escolhidos em "Grupos da mentoria" (`comunidade_saga`, `comunidade_l
 - `message_type` aceita `video`. Quando o anexo está guardado, o tipo vem do `media.kind`, então uma foto com legenda vai como `image`.
 - O retorno `skipped_unmatched` dos grupos coletivos conta como entregue, sem nova tentativa.
 - O `media` do avulso fica para uma próxima entrega do Copiloto. O SagaZap já aceita esse campo, e sem ele nada muda.
+
+# Adendo v3.1 — grupos da equipe (contrato v1.7 do Copiloto), SagaZap 0.17.0
+
+O Copiloto publicou o contrato v1.7: quatro valores novos de `chat.collective` para os grupos da equipe e respostas do
+Copiloto nos grupos coletivos que aceitam resposta.
+
+## Contrato (lado do Copiloto, já publicado)
+- `chat.collective` aceita também `grupo_financeiro`, `grupo_mentores`, `grupo_operacoes` e `grupo_video_tasks`. Mesmas
+  regras dos 4 de antes: `kind: "group"`, `phones: []`, só eventos `message` são guardados (alerta, `reply_state` e
+  `summary` voltariam `skipped_unmatched`, então o SagaZap não manda). Remetente como na v1.5 (telefone só de mentorado
+  ou da equipe; das outras pessoas só o nome).
+- Respostas do Copiloto: aceitam resposta `grupo_avisos`, `grupo_financeiro`, `grupo_mentores`, `grupo_operacoes`,
+  `grupo_video_tasks`. São só de leitura as duas comunidades da v1.4 (`comunidade_saga` e a outra) e `grupo_sos_trafego`. A resposta vem na
+  fila de sempre (`followups_pending`) como
+  `{ id, target: { kind: "group", chat_key: "<64 hex>" }, text, author, type: "avulso", goal: null }`, sem mentorado.
+
+## Implementação no SagaZap (v0.17.0)
+- **Escolha.** Configurações › Copiloto da Saga ganha o cartão **"Grupos da equipe"** (logo depois de "Grupos da
+  mentoria"), com quatro listas (procurar + escolher, "Não usar"): Financeiro, Mentores, Operações, Video Tasks (rótulos
+  genéricos; as chaves são as do contrato). Guardado na configuração `copiloto.teamGroups` (JSON `{chave: jid}`), sem
+  migração de banco (o schema continua v34). Pela interface, a escolha vai pelo `copilotoSave` com
+  `teamGroup: { key, jid | null }` (o guard do IPC aceita só as 4 chaves e um JID de grupo ou `null`).
+- **Fora da conferência.** Os grupos da equipe não são marcas da v1.4: nunca vão num `group_membership`, não entram na
+  conferência diária nem na de "alguém entrou" e não contam para o "Conferir agora".
+- **Mapeamento.** O mapa dos coletivos (JID → chave) junta as 4 marcas da mentoria e, depois, os 4 grupos da equipe
+  (numa comunidade, ela e o grupo de avisos dela). Um grupo escolhido nos dois lugares fica com a marca da mentoria
+  (a primeira na ordem). Os eventos `message` saem com o `chat.collective` da chave; nunca `reply_state`, alertas nem
+  resumos; fora dos follow-ups de mentorado, das pesquisas e da busca no celular (como na v0.16.0).
+- **Carga única.** Mudar a escolha (inclusive "Não usar") refaz, uma vez, a carga dos últimos 30 dias dos grupos que
+  entraram ou saíram (o mesmo `syncCollective` da v0.16.0, mesmos ids).
+- **Exclusão à mão vence.** Um grupo da equipe que está em "Grupos que não vão ao Copiloto" não manda nada. A tela mostra
+  embaixo da lista: "Este grupo está em 'Grupos que não vão ao Copiloto'. Tire de lá para as mensagens irem."
+- **Respostas do Copiloto (avulso).** Um avulso cujo `chat_key` é o de um grupo coletivo (o mesmo `chatKey(jid)` dos
+  eventos) é decidido antes da busca normal da conversa:
+  - grupo que aceita resposta (as 5 chaves acima) → guardado como qualquer avulso, na conversa do grupo;
+  - grupo só de leitura → `failed` com `reason: "grupo_somente_leitura"`, nunca enviado (o anexo nem é baixado);
+  - grupo coletivo tirado do Copiloto à mão → `failed` com `reason: "grupo_excluido"` (vale antes do "só de leitura").
+  Grupos excluídos que não são coletivos continuam como antes (`conversa_nao_encontrada`).
+- **Só avulso nos coletivos.** Onboarding/sumido com alvo num grupo coletivo → `failed` com
+  `reason: "grupo_coletivo_so_avulso"` (ou `grupo_excluido`, se o grupo foi tirado à mão). Campanha só tem alvo
+  individual (v2.2), então nunca cai num coletivo.
+- **Conferido de novo antes de sair.** Ao abrir ("Abrir para enviar"), ao enviar (manual ou automático) e logo antes do
+  "digitando…"/envio de um automático: se o grupo virou só de leitura ou foi tirado do Copiloto depois que a resposta
+  chegou, ela não sai e volta ao Copiloto como `failed` com o motivo (`grupo_somente_leitura`/`grupo_excluido`). Um grupo
+  que deixou de ser coletivo segue as regras normais da conversa.
+- **Travas que continuam valendo (nada de caminho novo de envio).** A resposta sai só pelo número do mentor, pelo
+  caminho do avulso de sempre: confirmação de uso único (também no automático, nunca "Forçar envio"); avulso automático
+  por padrão (v2.4, com a opção ligada; `auto_send: false` mantém o cartão); horário de envio do app (fora dele, a
+  abertura + 7–25 min sorteados); ritmo de 30–90 s e os tetos do WhatsApp; até 30 automáticos por dia; consulta nova do
+  `followups_pending` antes de pôr na fila; freio; nunca duas vezes; estado desconhecido nunca reenviado; espera de 24 h
+  depois de vincular de novo; `media` opcional (v3.0). A **regra dos 30 dias** também vale: no grupo, precisa haver
+  mensagem de outra pessoa nos últimos 30 dias (senão `fora_30_dias`, como hoje). Nenhuma regra de "só mentorado"
+  barra a resposta: o alvo é achado pelo mapa dos coletivos, não pelo roster.
+- **Na tela.** A resposta aparece como os outros avulsos: na conversa do grupo (o nome do grupo na lista e no topo da
+  conversa) com "por <autor>"; os motivos novos aparecem em texto simples no histórico do cartão.
+- **Contagem.** "Grupos coletivos: N mensagens enviadas" conta os 8 grupos.
+- **Registro.** Só contagens (`coletivos=N coletivos_recusados=N` na busca dos follow-ups) e os códigos dos motivos;
+  nunca texto, telefone, nome ou JID.

@@ -221,6 +221,9 @@ export function registerIpc(service: SagaService, opts: IpcOptions): () => void 
         ...(patch.followupTest !== undefined ? { followupTest: patch.followupTest === true } : {}),
         ...(patch.excludeGroup && typeof patch.excludeGroup === 'object'
           ? { excludeGroup: { jid: String(patch.excludeGroup.jid), excluded: patch.excludeGroup.excluded === true } }
+          : {}),
+        ...(patch.teamGroup && typeof patch.teamGroup === 'object'
+          ? { teamGroup: { key: patch.teamGroup.key, jid: patch.teamGroup.jid === null ? null : String(patch.teamGroup.jid) } }
           : {})
       }),
     copilotoGenerateCode: () => service.copilotoGenerateCode(),

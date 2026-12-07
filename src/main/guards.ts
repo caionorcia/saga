@@ -12,7 +12,7 @@ import { BACKUP_PASSWORD_MAX, BACKUP_PASSWORD_MIN } from '../shared/backup'
 import { DRAFT_ID_RE, SEND_LIMITS } from '../shared/send'
 import { isValidSchedule } from '../shared/sendHours'
 import { CAMPAIGN_LIMITS, CONVO_LIMITS, COPILOTO_URL_MAX, FOLLOWUP_LIMITS, type CampaignAction, type ConvoAction } from '../shared/copiloto'
-import { isMembershipKey } from '../shared/membership'
+import { isMembershipKey, isTeamKey } from '../shared/membership'
 
 export interface AppOrigin {
   /** URL do servidor de desenvolvimento (ELECTRON_RENDERER_URL), se houver */
@@ -244,15 +244,27 @@ function isExcludeGroup(g: unknown): boolean {
   )
 }
 
+/** v0.17.0 (Adendo v3.1): `{key, jid}` de um grupo da equipe (`jid: null` = "Não usar"). */
+function isTeamGroup(g: unknown): boolean {
+  return (
+    isObj(g) &&
+    Object.keys(g).length === 2 &&
+    Object.keys(g).every((k) => k === 'key' || k === 'jid') &&
+    isTeamKey(g.key) &&
+    (g.jid === null || (isStr(g.jid) && /^[0-9-]{5,40}@g\.us$/.test(g.jid)))
+  )
+}
+
 function isCopilotoPatch(p: unknown): boolean {
   if (
     !isObj(p) ||
     Object.keys(p).length === 0 ||
-    !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest' || k === 'excludeGroup' || k === 'autoCampaigns' || k === 'releaseCampaignBrake' || k === 'adoptWaitingCampaigns' || k === 'adoptWaitingFollowups')
+    !Object.keys(p).every((k) => k === 'enabled' || k === 'url' || k === 'autoFollowups' || k === 'followupTest' || k === 'excludeGroup' || k === 'autoCampaigns' || k === 'releaseCampaignBrake' || k === 'adoptWaitingCampaigns' || k === 'adoptWaitingFollowups' || k === 'teamGroup')
   )
     return false
   return (
     (p.excludeGroup === undefined || isExcludeGroup(p.excludeGroup)) &&
+    (p.teamGroup === undefined || isTeamGroup(p.teamGroup)) &&
     (p.enabled === undefined || isBool(p.enabled)) &&
     (p.autoFollowups === undefined || isBool(p.autoFollowups)) &&
     (p.autoCampaigns === undefined || isBool(p.autoCampaigns)) &&

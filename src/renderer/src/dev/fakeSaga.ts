@@ -25,7 +25,7 @@ import type {
   SettingsView
 } from '../../../shared/api'
 import { NOT_CONFIRMED_TEXT, SEND_LIMITS, SEND_REFUSAL_TEXT } from '../../../shared/send'
-import { MEMBERSHIP_LIMITS, MEMBERSHIP_SLOTS, MEMBERSHIP_TEXT, type MembershipGroupOption, type MembershipSlotView } from '../../../shared/membership'
+import { MEMBERSHIP_LIMITS, MEMBERSHIP_SLOTS, MEMBERSHIP_TEXT, TEAM_SLOTS, type TeamGroupsView, type MembershipGroupOption, type MembershipSlotView } from '../../../shared/membership'
 import { COPILOTO_TEXT, CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, FOLLOWUP_TEXT, isCopilotoUrl, type CampaignView, type ConvoView, type CopilotoStatus, type FollowupView } from '../../../shared/copiloto'
 
 export const DEFAULT_STATE: AppState = {
@@ -649,7 +649,13 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     followupTestUntil: null,
     convosActive: 0,
     campaigns: { queued: 0, nextAt: null },
-    membership: { slots: MEMBERSHIP_SLOTS.map((s) => ({ key: s.key, label: s.label, jid: null, name: null, last: null })), lastAttemptAt: null, lastProblem: null, manualAvailableAt: null }
+    membership: { slots: MEMBERSHIP_SLOTS.map((s) => ({ key: s.key, label: s.label, jid: null, name: null, last: null })), lastAttemptAt: null, lastProblem: null, manualAvailableAt: null },
+    team: { slots: TEAM_SLOTS.map((s) => ({ key: s.key, label: s.label, jid: null, name: null, excluded: false })) }
+  }
+  /** v0.17.0: os grupos da equipe com a marca "excluído" de agora */
+  const teamView = (): TeamGroupsView => {
+    const out = new Set(copiloto.excludedGroups.map((g) => g.jid))
+    return { slots: (copiloto.team?.slots ?? []).map((s) => ({ ...s, excluded: !!s.jid && out.has(s.jid) })) }
   }
   /** v0.11.0: grupos e comunidades de exemplo (nomes fictícios) para a conferência dos grupos da mentoria */
   const membershipGroups: MembershipGroupOption[] = [
@@ -675,6 +681,9 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       Object.assign(s, { jid: p.jid, name: membershipGroups.find((g) => g.jid === p.jid)?.name ?? null, last: p.last })
     }
     copiloto.membership.lastAttemptAt = at
+    // v0.17.0: um grupo da equipe de exemplo
+    const op = copiloto.team?.slots.find((s) => s.key === 'grupo_operacoes')
+    if (op) Object.assign(op, { jid: '120363000000000107@g.us', name: 'Equipe interna (exemplo)' })
   }
   if (opts.excluded) {
     Object.assign(copiloto, { enabled: true, url: 'https://exemplo.supabase.co/functions/v1/sagazap-webhook', hasCode: true, rosterSize: 24, teamSize: 6, rosterAt: now, chats: 5, lastSentAt: now - 60_000 })
@@ -1140,7 +1149,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       if (patch.password !== undefined) backup.auto.hasPassword = !!patch.password
       return structuredClone(backup)
     },
-    copilotoStatus: async () => ({ ...copiloto, excludedGroups: copiloto.excludedGroups.map((g) => ({ ...g })), membership: structuredClone(copiloto.membership) }),
+    copilotoStatus: async () => ({ ...copiloto, excludedGroups: copiloto.excludedGroups.map((g) => ({ ...g })), membership: structuredClone(copiloto.membership), team: teamView() }),
     copilotoSave: async (patch) => {
       record('copilotoSave', [patch], undefined)
       if (patch.url !== undefined) {
@@ -1174,11 +1183,16 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
         copiloto.excludedGroups = copiloto.excludedGroups.filter((g) => g.jid !== jid)
         if (excluded) copiloto.excludedGroups.push({ jid, name: membershipGroups.find((g) => g.jid === jid)?.name ?? 'Grupo sem nome' })
       }
+      if (patch.teamGroup) {
+        const { key, jid } = patch.teamGroup
+        const t = copiloto.team?.slots.find((x) => x.key === key)
+        if (t) Object.assign(t, { jid, name: jid ? (membershipGroups.find((g) => g.jid === jid)?.name ?? null) : null })
+      }
       if (patch.followupTest !== undefined) copiloto.followupTestUntil = patch.followupTest ? Date.now() + CONVO_TEST.durationMs : null
       applyAuto()
       applyCampaignAuto()
       notifyFollowups()
-      return { ok: true, status: { ...copiloto } }
+      return { ok: true, status: { ...copiloto, team: teamView() } }
     },
     copilotoRepairGroups: async () => {
       record('copilotoRepairGroups', [], undefined)

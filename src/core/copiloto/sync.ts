@@ -38,7 +38,8 @@ import { findSentEcho } from '../send/logic'
 import type { FollowupRow } from '../db/followupRepo'
 import { EventBuilder, serialize } from './events'
 import { PENDING_REQUEST, parsePending, resolveTarget, shortReason, type FollowupUpdate, type ParsedPending, type PendingCampaign, type PendingConvo, type PendingFollowup } from './followups'
-import { generateCode, isMenteePhone, isRosterHash, isTeamPhone, messageEventId, resolvePhone } from './identity'
+import { chatKey, generateCode, isMenteePhone, isRosterHash, isTeamPhone, messageEventId, resolvePhone } from './identity'
+import { TEAM_TEXT, collectiveAcceptsReply } from '../../shared/membership'
 import { mayHaveOlder, runView, localDayStart as localDay } from '../wa/groupHistory'
 import { COPILOTO_SEARCH_LIMITS, parseSearchPending, runCopilotoSearch } from './search'
 import { GroupMembership } from './membership'
@@ -151,7 +152,7 @@ const TEST_POLL_MS = 60_000
 
 /** v0.10.0: quem cuida das conversas de follow-up (onboarding/sumido): o motor do serviço. */
 export interface ConvoHandler {
-  deliver(p: PendingConvo, jid: string | null): 'new' | 'updated' | null
+  deliver(p: PendingConvo, jid: string | null, failReason?: string): 'new' | 'updated' | null
   stop(id: string, why: 'cancelled' | 'duplicate'): boolean
   onReportResult(convoId: string, result: string): void
 }
@@ -548,6 +549,7 @@ export class CopilotoSync {
       followupsAdoptable: this.followupsAdoptable(),
       autoFollowupsQueue: this.autoFollowupsQueue(),
       membership: this.membership.view(),
+      team: this.membership.teamView(this.excludedGroups()),
       media: this.repo.copiloto.mediaCounts(localDay(this.deps.clock.now())),
       collectiveMessages: this.repo.copiloto.doneMessagesIn([...this.collectiveMap().keys()])
     }
@@ -700,6 +702,11 @@ export class CopilotoSync {
   /** Liga/desliga e o endereço. Ligar exige endereço e código; desligar apaga a fila local. */
   save(patch: CopilotoPatch): CopilotoSaveResult {
     if (patch.excludeGroup && !this.setGroupExcluded(patch.excludeGroup.jid, patch.excludeGroup.excluded)) return { ok: false, message: COPILOTO_TEXT.excludeNotGroup }
+    // v0.17.0 (Adendo v3.1): um grupo da equipe; a carga dos últimos 30 dias é refeita na próxima volta (syncCollective)
+    if (patch.teamGroup) {
+      if (!this.membership.setTeamGroup(patch.teamGroup.key, patch.teamGroup.jid)) return { ok: false, message: TEAM_TEXT.invalid }
+      if (this.enabled()) this.kick()
+    }
     if (patch.followupTest !== undefined && patch.followupTest !== this.followupTestOn()) {
       if (patch.followupTest) this.repo.setSetting(K.followupTestUntil, String(this.deps.clock.now() + CONVO_TEST.durationMs))
       else this.repo.deleteSetting(K.followupTestUntil)
@@ -1989,6 +1996,33 @@ export class CopilotoSync {
       .map((c) => ({ jid: c.jid, isGroup: c.isGroup, lastTs: c.lastTs }))
   }
 
+  /**
+   * v0.17.0 (Adendo v3.1, contrato v1.7): o alvo de grupo é um grupo coletivo? Devolve o grupo e o motivo para não
+   * enviar (null = aceita resposta: Grupo de Avisos e os grupos da equipe). A exclusão à mão vale primeiro
+   * (`grupo_excluido`); as comunidades e o SOS Tráfego são só de leitura (`grupo_somente_leitura`). null = não é coletivo.
+   */
+  collectiveTarget(chatKeyHex: string): { jid: string; refusal: string | null } | null {
+    for (const [jid, key] of this.collectiveMap()) {
+      if (chatKey(jid) !== chatKeyHex) continue
+      return { jid, refusal: this.collectiveRefusal(jid, key) }
+    }
+    return null
+  }
+
+  private collectiveRefusal(jid: string, key: string): string | null {
+    if (this.excludedGroups().has(jid)) return FOLLOWUP_REASON.excluded
+    return collectiveAcceptsReply(key) ? null : FOLLOWUP_REASON.readOnly
+  }
+
+  /**
+   * v0.17.0: conferido de novo antes de abrir ou enviar uma resposta: o grupo coletivo ficou só de leitura ou foi tirado
+   * do Copiloto depois que a resposta chegou? O motivo (`grupo_somente_leitura`/`grupo_excluido`), ou null.
+   */
+  collectiveSendRefusal(jid: string): string | null {
+    const key = this.collectiveMap().get(jid)
+    return key ? this.collectiveRefusal(jid, key) : null
+  }
+
   /** `{action: "followups_pending"}`: guarda os novos (dedupe pelo id), já com a conversa local. */
   private async pollFollowups(url: string, code: string): Promise<void> {
     const r = await this.post(url, code, PENDING_REQUEST)
@@ -2032,7 +2066,11 @@ export class CopilotoSync {
         if (this.repo.followups.has(c.id) || parsed.cancelledIds.includes(c.id)) continue
         if (c.goal.sendMode === 'auto') auto++
         const known = this.repo.convos.has(c.id)
-        const r = this.convos.deliver(c, known ? null : resolveTarget(c.target, chats(), (j) => this.phoneOf(j)))
+        // v0.17.0 (Adendo v3.1): num grupo coletivo só vale o avulso (onboarding/sumido voltam como `failed`)
+        const coll = known ? null : this.collectiveTarget(c.target.chat_key)
+        const r = coll
+          ? this.convos.deliver(c, null, coll.refusal === FOLLOWUP_REASON.excluded ? FOLLOWUP_REASON.excluded : FOLLOWUP_REASON.collectiveOnlyAvulso)
+          : this.convos.deliver(c, known ? null : resolveTarget(c.target, chats(), (j) => this.phoneOf(j)))
         if (r === 'new') fresh2++
         else if (r === 'updated') updated++
       }
@@ -2073,8 +2111,25 @@ export class CopilotoSync {
       }
       this.lastBadWindowLog = `${badWindow}/${badTz}`
     }
+    let collective = 0
+    let collectiveRefused = 0
     if (fresh.length > 0) {
       for (const f of fresh) {
+        // v0.17.0 (Adendo v3.1, contrato v1.7): resposta do Copiloto num grupo coletivo (sem mentorado ligado)
+        const coll = f.target.kind === 'group' ? this.collectiveTarget(f.target.chat_key) : null
+        if (coll) {
+          if (coll.refusal) {
+            // nunca sai: vai ao Copiloto como `failed` (o anexo nem é baixado)
+            if (this.repo.followups.insert({ ...f, media: null }, null, 'failed', { reason: coll.refusal })) {
+              added++
+              collectiveRefused++
+            }
+          } else if (this.storeFollowup(f, coll.jid)) {
+            added++
+            collective++
+          }
+          continue
+        }
         const jid = resolveTarget(f.target, chats(), (j) => this.phoneOf(j))
         if (this.storeFollowup(f, jid)) {
           added++
@@ -2083,7 +2138,10 @@ export class CopilotoSync {
       }
     }
     if (added || parsed.invalid || cancelled)
-      this.diag('copiloto_followups', `recebidos=${parsed.items.length} novos=${added} sem_conversa=${notFound} invalidos=${parsed.invalid} cancelados=${cancelled}`)
+      this.diag(
+        'copiloto_followups',
+        `recebidos=${parsed.items.length} novos=${added} sem_conversa=${notFound} invalidos=${parsed.invalid} cancelados=${cancelled}${collective || collectiveRefused ? ` coletivos=${collective} coletivos_recusados=${collectiveRefused}` : ''}`
+      )
     if (added || cancelled) this.followupsChanged()
   }
 
@@ -2213,7 +2271,7 @@ export class CopilotoSync {
   finishFollowup(id: string, to: Extract<FollowupStatus, 'declined' | 'failed'>, reason: string): boolean {
     const ok = this.repo.followups.transition(id, ['waiting'], to, { reason: shortReason(reason), report: true })
     if (ok) {
-      this.diag('copiloto_followup', to === 'declined' ? 'recusado' : `sem envio: ${reason.startsWith('fora_') || reason.startsWith('conversa_') ? reason : 'outro'}`)
+      this.diag('copiloto_followup', to === 'declined' ? 'recusado' : `sem envio: ${reason.startsWith('fora_') || reason.startsWith('conversa_') || reason.startsWith('grupo_') ? reason : 'outro'}`)
       this.followupsChanged()
       if (this.enabled()) this.kick()
     }

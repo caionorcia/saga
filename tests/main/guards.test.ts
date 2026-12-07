@@ -83,6 +83,13 @@ describe('validateIpcArgs', () => {
     bad('copilotoSave', { excludeGroup: { jid: '120363000000000999@g.us', excluded: 'sim' } })
     bad('copilotoSave', { excludeGroup: { jid: '120363000000000999@g.us', excluded: true, extra: 1 } })
     bad('copilotoSave', {})
+    // v0.17.0 (Adendo v3.1): os grupos da equipe ("Não usar" = jid null)
+    ok('copilotoSave', { teamGroup: { key: 'grupo_financeiro', jid: '120363000000000999@g.us' } })
+    ok('copilotoSave', { teamGroup: { key: 'grupo_video_tasks', jid: null } })
+    bad('copilotoSave', { teamGroup: { key: 'comunidade_saga', jid: '120363000000000999@g.us' } })
+    bad('copilotoSave', { teamGroup: { key: 'grupo_mentores', jid: '5547999999999@s.whatsapp.net' } })
+    bad('copilotoSave', { teamGroup: { key: 'grupo_mentores' } })
+    bad('copilotoSave', { teamGroup: { key: 'grupo_mentores', jid: null, extra: 1 } })
     // o envio pela interface nunca é automático: o campo não existe no "Enviar" da avulsa
     bad('sendAvulsa', { token: '11111111-1111-4111-8111-111111111111', jid: '5547999998888@s.whatsapp.net', text: 'oi', draftId: '7d1e2c3b-4a5f-4e6d-8c7b-9a0b1c2d3e4f', auto: true })
   })

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it } from 'vitest'
 import { CopilotoSection } from '../../src/renderer/src/components/Copiloto'
 import { createFakeSaga, type FakeControl } from '../../src/renderer/src/dev/fakeSaga'
-import { MEMBERSHIP_SLOTS, membershipLine } from '../../src/shared/membership'
+import { MEMBERSHIP_SLOTS, TEAM_SLOTS, TEAM_TEXT, membershipLine } from '../../src/shared/membership'
 
 /** v0.11.0 (Adendo v1.4): Configurações › Copiloto da Saga › Grupos da mentoria. */
 
@@ -64,4 +64,28 @@ describe('Grupos da mentoria', () => {
     await waitFor(() => expect(btn.disabled).toBe(true))
     expect(ctl.calls.filter((c) => c.method === 'copilotoCheckMembership')).toHaveLength(1)
   })
+})
+
+describe('Grupos da equipe (v0.17.0)', () => {
+  it('quatro grupos com "Não usar"; escolher salva pelo copilotoSave; excluído mostra o aviso', async () => {
+    mount(false)
+    const card = await screen.findByTestId('copiloto-tgroups')
+    expect(within(card).getByRole('heading', { name: 'Grupos da equipe' })).toBeTruthy()
+    for (const s of TEAM_SLOTS) {
+      const sel = within(card).getByLabelText(s.label) as HTMLSelectElement
+      expect(sel.value).toBe('')
+      expect(sel.options[0].textContent).toBe('Não usar')
+    }
+    const sel = within(card).getByLabelText('Financeiro') as HTMLSelectElement
+    await waitFor(() => expect(sel.options.length).toBeGreaterThan(2))
+    fireEvent.change(sel, { target: { value: '120363000000000107@g.us' } })
+    await waitFor(() =>
+      expect(ctl.calls.some((c) => c.method === 'copilotoSave' && JSON.stringify(c.args[0]) === JSON.stringify({ teamGroup: { key: 'grupo_financeiro', jid: '120363000000000107@g.us' } }))).toBe(true)
+    )
+    await waitFor(() => expect(sel.value).toBe('120363000000000107@g.us'))
+    expect(screen.queryByTestId('tgroup-excluded-grupo_financeiro')).toBeNull()
+    // o mesmo grupo tirado do Copiloto: a exclusão vale e o aviso aparece
+    await ctl.api.copilotoSave({ excludeGroup: { jid: '120363000000000107@g.us', excluded: true } })
+    expect((await screen.findByTestId('tgroup-excluded-grupo_financeiro', {}, { timeout: 7000 })).textContent).toBe(TEAM_TEXT.excluded)
+  }, 10_000)
 })

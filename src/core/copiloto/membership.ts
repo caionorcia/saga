@@ -24,7 +24,13 @@ import {
   MEMBERSHIP_LIMITS,
   MEMBERSHIP_SLOTS,
   MEMBERSHIP_TEXT,
+  TEAM_KEYS,
+  TEAM_SLOTS,
   isMembershipKey,
+  isTeamKey,
+  type CollectiveKey,
+  type TeamGroupsView,
+  type TeamKey,
   type MembershipCheckResult,
   type MembershipGroupOption,
   type MembershipKey,
@@ -45,7 +51,9 @@ export const MEMBERSHIP_SETTINGS = {
   invalid: 'copiloto.membershipInvalid',
   /** epoch ms da última conferência que foi ao Copiloto e o último problema (texto fixo) */
   lastAttemptAt: 'copiloto.membershipLastAttemptAt',
-  lastProblem: 'copiloto.membershipLastProblem'
+  lastProblem: 'copiloto.membershipLastProblem',
+  /** v0.17.0 (Adendo v3.1): JSON `{chave: jid do grupo}` dos grupos da equipe (fora da conferência) */
+  team: 'copiloto.teamGroups'
 } as const
 
 const S = MEMBERSHIP_SETTINGS
@@ -192,21 +200,63 @@ export class GroupMembership {
     return out
   }
 
+  /** v0.17.0 (Adendo v3.1): os grupos da equipe escolhidos (chave → JID). Não entram na conferência. */
+  chosenTeam(): Partial<Record<TeamKey, string>> {
+    const raw = this.readJson<Record<string, unknown>>(S.team, {})
+    const out: Partial<Record<TeamKey, string>> = {}
+    for (const k of TEAM_KEYS) {
+      const j = raw[k]
+      if (typeof j === 'string' && j.endsWith('@g.us')) out[k] = j
+    }
+    return out
+  }
+
   /**
    * v0.16.0 (Adendo v3.0): os grupos coletivos: cada JID de onde saem mensagens (o grupo escolhido; numa comunidade, ela e
    * o grupo de avisos dela) → a chave da marca. Um grupo em duas marcas fica com a primeira, na ordem das marcas.
+   * v0.17.0 (Adendo v3.1): depois das marcas da mentoria, os grupos da equipe (mesma regra).
    */
-  collectiveJids(): Map<string, MembershipKey> {
-    const out = new Map<string, MembershipKey>()
-    const chosen = this.chosen()
+  collectiveJids(): Map<string, CollectiveKey> {
+    const out = new Map<string, CollectiveKey>()
+    const chosen: Partial<Record<CollectiveKey, string>> = { ...this.chosen(), ...this.chosenTeam() }
     if (Object.keys(chosen).length === 0) return out
     const kinds = loadGroupKinds(this.repo)
-    for (const k of MEMBERSHIP_KEYS) {
+    for (const k of [...MEMBERSHIP_KEYS, ...TEAM_KEYS] as CollectiveKey[]) {
       const j = chosen[k]
       if (!j) continue
       for (const g of sourceGroups(j, kinds)) if (!out.has(g)) out.set(g, k)
     }
     return out
+  }
+
+  /**
+   * v0.17.0: escolhe (ou tira, com null) um grupo da equipe. Só muda a lista dos coletivos (a carga dos últimos 30 dias
+   * é refeita pela volta do envio); nunca pede conferência.
+   */
+  setTeamGroup(key: TeamKey, jid: string | null): boolean {
+    if (!isTeamKey(key)) return false
+    if (jid !== null && !(typeof jid === 'string' && /^[0-9-]{5,40}@g\.us$/.test(jid))) return false
+    const cur = this.chosenTeam()
+    if ((cur[key] ?? null) === jid) return true
+    if (jid === null) delete cur[key]
+    else cur[key] = jid
+    this.repo.setSetting(S.team, JSON.stringify(cur))
+    this.repo.logEvent('copiloto_groups', `grupos da equipe escolhidos: ${Object.keys(cur).length}`)
+    return true
+  }
+
+  /** v0.17.0: os grupos da equipe para a tela. `excluded`: os grupos tirados do Copiloto à mão. */
+  teamView(excluded: ReadonlySet<string>): TeamGroupsView {
+    const chosen = this.chosenTeam()
+    const nameOf = new Map(this.options().map((o) => [o.jid, o.name]))
+    const kinds = loadGroupKinds(this.repo)
+    return {
+      slots: TEAM_SLOTS.map((s) => {
+        const jid = chosen[s.key] ?? null
+        const out = !!jid && (excluded.has(jid) || sourceGroups(jid, kinds).some((g) => excluded.has(g)))
+        return { key: s.key, label: s.label, jid, name: jid ? (nameOf.get(jid) ?? null) : null, excluded: out }
+      })
+    }
   }
 
   /** Escolhe (ou tira, com null) o grupo de uma marca. A próxima conferência diária já vale para ele. */
@@ -249,7 +299,7 @@ export class GroupMembership {
     const nameOf = new Map(names.map((g) => [g.jid, g.name]))
     // depois da primeira consulta dos grupos: só os de que a conta participa; antes, todos com nome
     const jids = new Set(known.length ? known : names.map((g) => g.jid))
-    for (const j of Object.values(this.chosen())) if (j) jids.add(j)
+    for (const j of [...Object.values(this.chosen()), ...Object.values(this.chosenTeam())]) if (j) jids.add(j)
     const out: MembershipGroupOption[] = []
     for (const jid of jids) {
       const k = kinds.groups[jid]

@@ -1836,6 +1836,13 @@ export class SagaService extends EventEmitter {
         ? { ok: false, code: 'in_flight', message: SEND_REFUSAL_TEXT.in_flight }
         : { ok: false, code: 'followup_done', message: SEND_REFUSAL_TEXT.followup_done }
     }
+    // v0.17.0 (Adendo v3.1): grupo coletivo que ficou só de leitura ou foi tirado do Copiloto: volta à equipe, nunca sai
+    const coll = this.copiloto.collectiveSendRefusal(jid)
+    if (coll) {
+      this.copiloto.finishFollowup(cur.id, 'failed', coll)
+      this.diag('send_refused', `chat=${chatHash(jid)} follow-up em grupo coletivo ${coll}`)
+      return { ok: false, code: 'followup_done', message: FOLLOWUP_TEXT.collectiveBlocked }
+    }
     if ([...text].length > FOLLOWUP_LIMITS.textChars) return { ok: false, code: 'too_long', message: SEND_REFUSAL_TEXT.too_long }
     for (const id of this.repo.followups.sendIdsOf(cur.id, jid)) {
       const s = this.repo.sends.get(id)!
@@ -1909,6 +1916,8 @@ export class SagaService extends EventEmitter {
     if (this.autoCampaigns.brake()) return 'envios automáticos pausados'
     const f = this.repo.followups.bySendId(s.id)
     if (!f || f.status !== 'sending' || !f.autoSend || f.autoOff) return 'o follow-up não está mais para envio automático'
+    // v0.17.0 (Adendo v3.1): o grupo coletivo ficou só de leitura ou foi tirado do Copiloto: não sai
+    if (this.copiloto.collectiveSendRefusal(s.jid)) return 'grupo sem respostas do Copiloto'
     return null
   }
 
@@ -2109,6 +2118,12 @@ export class SagaService extends EventEmitter {
     if (!this.settings.sendOptions().enabled) return { ok: false, code: 'disabled', message: SEND_REFUSAL_TEXT.disabled }
     // v0.16.0: o anexo ainda baixando: espera
     if (f.media && f.mediaState !== 'ready') return { ok: false, code: 'media_pending', message: FOLLOWUP_TEXT.mediaPending }
+    // v0.17.0 (Adendo v3.1): grupo coletivo só de leitura ou tirado do Copiloto depois que a resposta chegou
+    const coll = this.copiloto.collectiveSendRefusal(f.jid)
+    if (coll) {
+      this.copiloto.finishFollowup(f.id, 'failed', coll)
+      return { ok: false, code: 'done', message: FOLLOWUP_TEXT.collectiveBlocked }
+    }
     if (!hasRecentContactMessage(this.repo.listMessages(f.jid, 300), this.clock.now())) {
       this.copiloto.finishFollowup(f.id, 'failed', FOLLOWUP_REASON.outside30)
       return { ok: false, code: 'fora_30_dias', message: FOLLOWUP_TEXT.outside30 }

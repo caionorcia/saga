@@ -18,6 +18,55 @@ export const MEMBERSHIP_KEYS: ReadonlyArray<MembershipKey> = MEMBERSHIP_SLOTS.ma
 
 export const isMembershipKey = (v: unknown): v is MembershipKey => typeof v === 'string' && (MEMBERSHIP_KEYS as readonly string[]).includes(v)
 
+/**
+ * v0.17.0 (Adendo v3.1, contrato v1.7 do Copiloto): os grupos da equipe. Vão ao Copiloto como grupos coletivos
+ * (`chat.collective`), mas NÃO entram na conferência dos mentorados (nada de `group_membership` para eles). O Copiloto
+ * pode responder neles (avulso pela fila de sempre).
+ */
+export const TEAM_SLOTS = [
+  { key: 'grupo_financeiro', label: 'Financeiro' },
+  { key: 'grupo_mentores', label: 'Mentores' },
+  { key: 'grupo_operacoes', label: 'Operações' },
+  { key: 'grupo_video_tasks', label: 'Video Tasks' }
+] as const
+
+export type TeamKey = (typeof TEAM_SLOTS)[number]['key']
+
+export const TEAM_KEYS: ReadonlyArray<TeamKey> = TEAM_SLOTS.map((s) => s.key)
+
+export const isTeamKey = (v: unknown): v is TeamKey => typeof v === 'string' && (TEAM_KEYS as readonly string[]).includes(v)
+
+/** v0.17.0: a chave de um grupo coletivo (`chat.collective`): as marcas da mentoria e os grupos da equipe. */
+export type CollectiveKey = MembershipKey | TeamKey
+
+/**
+ * v0.17.0 (contrato v1.7): os grupos coletivos em que o Copiloto pode responder (avulso). Os outros (as comunidades e o
+ * SOS Tráfego) são só de leitura: uma resposta para eles volta como `failed` com `grupo_somente_leitura`.
+ */
+export const REPLY_COLLECTIVE_KEYS: ReadonlySet<string> = new Set<CollectiveKey>(['grupo_avisos', 'grupo_financeiro', 'grupo_mentores', 'grupo_operacoes', 'grupo_video_tasks'])
+
+export const collectiveAcceptsReply = (key: string): boolean => REPLY_COLLECTIVE_KEYS.has(key)
+
+/** v0.17.0: um grupo da equipe, como a tela vê. */
+export interface TeamSlotView {
+  key: TeamKey
+  label: string
+  /** o grupo escolhido (null = "Não usar") */
+  jid: string | null
+  name: string | null
+  /** o grupo escolhido está em "Grupos que não vão ao Copiloto": a exclusão vale (nada dele vai) */
+  excluded: boolean
+}
+
+export interface TeamGroupsView {
+  slots: TeamSlotView[]
+}
+
+export const TEAM_TEXT = {
+  excluded: "Este grupo está em 'Grupos que não vão ao Copiloto'. Tire de lá para as mensagens irem.",
+  invalid: 'Não foi possível escolher este grupo.'
+} as const
+
 export const MEMBERSHIP_LIMITS = {
   /** hashes por grupo num pedido (acima disso, vão os primeiros 1500 e a tela avisa) */
   membersMax: 1500,

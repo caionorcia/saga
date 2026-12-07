@@ -3,7 +3,7 @@ import type { CopilotoStatus } from '../../../shared/copiloto'
 import { CAMPAIGN_AUTO, CAMPAIGN_BRAKE_TEXT, FOLLOWUP_AUTO, COPILOTO_TEXT, groupHistoryLine, groupRepairLine, historyFetchLine, isCopilotoUrl, noAnchorLine, campaignsLine, searchesLine, senderRepairLine, mediaLine, collectiveLine } from '../../../shared/copiloto'
 import { formatDay, formatTime } from '../format'
 import { Group, Info } from './SettingsParts'
-import { MentorGroups } from './MentorGroups'
+import { MentorGroups, TeamGroups } from './MentorGroups'
 import { ExcludedGroups } from './ExcludedGroups'
 
 const when = (ts: number) => `${formatDay(ts)}, ${formatTime(ts)}`
@@ -397,6 +397,7 @@ export function CopilotoSection() {
       </section>
 
       <MentorGroups view={st.membership} enabled={st.enabled && !st.authFailed} onView={(membership) => setSt((cur) => (cur ? { ...cur, membership } : cur))} />
+      {st.team && <TeamGroups view={st.team} onStatus={setSt} />}
       <ExcludedGroups excluded={st.excludedGroups} enabled={st.enabled} onStatus={setSt} />
     </Group>
   )

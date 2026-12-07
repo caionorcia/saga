@@ -149,16 +149,18 @@ export class ConvoEngine {
    * Guarda (ou atualiza) uma conversa que o Copiloto mandou. Nova: confere o grupo e começa (dia 0 = o primeiro horário
    * permitido). Já conhecida: o objetivo novo (ex.: menos pendências) substitui o antigo. `'new' | 'updated' | null`.
    */
-  deliver(p: PendingConvo, jid: string | null): 'new' | 'updated' | null {
+  deliver(p: PendingConvo, jid: string | null, failReason?: string): 'new' | 'updated' | null {
     const { repo, clock } = this.deps
     const cur = repo.convos.get(p.id)
     if (cur) return this.updateGoal(cur, p.goal) ? 'updated' : null
     const now = clock.now()
     const day0 = firstWindow(this.deps.schedule(), now)
     const testMode = this.deps.testMode()
-    if (!jid) {
-      if (!repo.convos.insert(p, null, 'failed', day0, { reason: CONVO_REASON.notFound, testMode })) return null
-      this.report(repo.convos.get(p.id)!, 'failed', { reason: CONVO_REASON.notFound })
+    // v0.17.0 (Adendo v3.1): `failReason` = não dá para conduzir aqui (ex.: grupo coletivo, onde só vale o avulso)
+    if (!jid || failReason) {
+      const reason = failReason ?? CONVO_REASON.notFound
+      if (!repo.convos.insert(p, null, 'failed', day0, { reason, testMode })) return null
+      this.report(repo.convos.get(p.id)!, 'failed', { reason })
       return 'new'
     }
     const el = this.deps.groupEligible(jid)

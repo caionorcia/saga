@@ -13,7 +13,7 @@ import type { LlmProvider } from '../../../src/core/ai/llm'
 import { SettingsStore, type Cipher } from '../../../src/core/settings'
 import { SagaService } from '../../../src/core/service'
 import { DEFAULT_SEND_SCHEDULE, cloneSchedule } from '../../../src/shared/sendHours'
-import { rosterHash } from '../../../src/core/copiloto/identity'
+import { chatKey, rosterHash } from '../../../src/core/copiloto/identity'
 
 
 const WEBHOOK = 'https://exemplo.supabase.co/functions/v1/sagazap-webhook'
@@ -64,9 +64,9 @@ class FakeSocket {
   }
 }
 
-function wamsg(o: { id: string; jid?: string; fromMe?: boolean; ts: number; text?: string }): any {
+function wamsg(o: { id: string; jid?: string; fromMe?: boolean; ts: number; text?: string; participant?: string }): any {
   return {
-    key: { remoteJid: o.jid ?? JID, fromMe: o.fromMe ?? false, id: o.id },
+    key: { remoteJid: o.jid ?? JID, fromMe: o.fromMe ?? false, id: o.id, ...(o.participant ? { participant: o.participant } : {}) },
     messageTimestamp: Math.floor(o.ts / 1000),
     pushName: o.fromMe ? undefined : 'Ana',
     message: { conversation: o.text ?? 'oi' }
@@ -259,5 +259,75 @@ describe('follow-up do Copiloto no serviço (v0.7.0)', () => {
     expect(updates).toContainEqual({ id: FU, status: 'declined', final_text: null, sent_at: null, reason: 'já falei com ela por telefone' })
     expect((await service.listFollowups()).map((f) => f.id)).toEqual([FU_OLD])
     expect(writes()).toBe(0)
+  })
+
+  describe('v0.17.0 (Adendo v3.1): respostas do Copiloto nos grupos coletivos', () => {
+    const G_TEAM = '120363050000000081@g.us'
+    const G_RO = '120363050000000082@g.us'
+    const FU_T = '66666666-6666-4666-8666-666666666666'
+    const FU_R = '77777777-7777-4777-8777-777777777777'
+    const groupItem = (id: string, g: string, text: string) => ({ id, type: 'avulso', target: { kind: 'group', chat_key: chatKey(g) }, text, author: 'Equipe Exemplo', goal: null, created_at: new Date(NOW - 60_000).toISOString() })
+
+    async function withGroups(): Promise<void> {
+      await startOpen()
+      await emit('messaging-history.set', {
+        chats: [],
+        contacts: [],
+        messages: [
+          wamsg({ id: 'g1', jid: G_TEAM, participant: OLD, ts: NOW - 3_600_000, text: 'pagamento confirmado?' }),
+          wamsg({ id: 'g2', jid: G_RO, participant: OLD, ts: NOW - 3_600_000, text: 'bom dia' })
+        ]
+      })
+      expect(service.copiloto.save({ teamGroup: { key: 'grupo_financeiro', jid: G_TEAM } }).ok).toBe(true)
+      expect(service.copiloto.membership.setGroup('grupo_sos_trafego', G_RO)).toBe(true)
+      pending = [groupItem(FU_T, G_TEAM, 'Confirmado, obrigado!'), groupItem(FU_R, G_RO, 'Oi grupo')]
+      updates = []
+      service.copiloto.save({ url: WEBHOOK })
+      service.copiloto.generateCode()
+      service.copiloto.save({ enabled: true })
+      for (let i = 0; i < 4; i++) await service.copiloto.tick().then((n) => clock.advance(n ?? 2_000))
+    }
+
+    it('grupo da equipe: sai pela fila da avulsa (confirmação de uso único) e relata "sent"', async () => {
+      await withGroups()
+      expect(repo.followups.get(FU_T)).toMatchObject({ jid: G_TEAM, status: 'waiting' })
+      expect(await service.followupOpen(FU_T)).toMatchObject({ ok: true, followup: { jid: G_TEAM, author: 'Equipe Exemplo' } })
+      const text = 'Confirmado, obrigado!'
+      const r = await service.sendAvulsa({ token: (await prepareAvulsa(G_TEAM, text)).token, jid: G_TEAM, text, draftId: FU_T })
+      if (!r.ok) throw new Error(r.code)
+      await drain()
+      const row = repo.sends.get(r.send.id)!
+      expect(row.status).toBe('sent')
+      expect(last().spies.sendMessage).toHaveBeenCalledTimes(1)
+      expect(last().spies.sendMessage).toHaveBeenCalledWith(G_TEAM, { text }, { messageId: row.msgIds[0] })
+      await emit('messages.upsert', { messages: [wamsg({ id: row.msgIds[0], jid: G_TEAM, fromMe: true, ts: NOW + 40_000, text })] })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await report()
+      expect(updates).toContainEqual({ id: FU_T, status: 'sent', final_text: text, sent_at: new Date(NOW + 40_000).toISOString(), reason: null })
+    })
+
+    it('grupo só de leitura: failed grupo_somente_leitura e nada sai; ficou só de leitura depois: volta à equipe', async () => {
+      await withGroups()
+      await report()
+      expect(repo.followups.get(FU_R)).toMatchObject({ status: 'failed', reason: 'grupo_somente_leitura' })
+      expect(updates).toContainEqual({ id: FU_R, status: 'failed', final_text: null, sent_at: null, reason: 'grupo_somente_leitura' })
+      // o grupo da equipe passou a ser uma marca só de leitura antes de sair: nunca sai
+      expect(service.copiloto.membership.setGroup('comunidade_saga', G_TEAM)).toBe(true)
+      expect(await service.followupOpen(FU_T)).toMatchObject({ ok: false, code: 'done' })
+      expect(repo.followups.get(FU_T)).toMatchObject({ status: 'failed', reason: 'grupo_somente_leitura' })
+      expect(writes()).toBe(0)
+    })
+
+    it('tirado do Copiloto depois que a resposta chegou: o envio é recusado e vai como grupo_excluido', async () => {
+      await withGroups()
+      const text = 'Confirmado, obrigado!'
+      const token = (await prepareAvulsa(G_TEAM, text)).token
+      expect(service.copiloto.save({ excludeGroup: { jid: G_TEAM, excluded: true } }).ok).toBe(true)
+      expect(await service.sendAvulsa({ token, jid: G_TEAM, text, draftId: FU_T })).toMatchObject({ ok: false, code: 'followup_done' })
+      expect(repo.followups.get(FU_T)).toMatchObject({ status: 'failed', reason: 'grupo_excluido' })
+      await report()
+      expect(updates).toContainEqual({ id: FU_T, status: 'failed', final_text: null, sent_at: null, reason: 'grupo_excluido' })
+      expect(writes()).toBe(0)
+    })
   })
 })
