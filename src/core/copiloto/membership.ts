@@ -254,7 +254,7 @@ export class GroupMembership {
       slots: TEAM_SLOTS.map((s) => {
         const jid = chosen[s.key] ?? null
         const out = !!jid && (excluded.has(jid) || sourceGroups(jid, kinds).some((g) => excluded.has(g)))
-        return { key: s.key, label: s.label, jid, name: jid ? (nameOf.get(jid) ?? null) : null, excluded: out }
+        return { key: s.key, label: s.label, extra: s.extra, jid, name: jid ? (nameOf.get(jid) ?? null) : null, excluded: out }
       })
     }
   }

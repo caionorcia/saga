@@ -54,6 +54,7 @@ import { chatHash, errCode, findSentEcho, hasRecentContactMessage, newMessageId,
 import { verifyUnknownSend } from '../send/verify'
 import { CONN_LOST_REASON, DEFAULT_SEND_OPTIONS, PAUSED_REASON, SEND_LIMITS, typingMs, type SendOptions } from '../../shared/send'
 import { OUTSIDE_HOURS_REASON, isWithinSendHours } from '../../shared/sendHours'
+import { SYNC_LIMITS, SYNC_TEXT, type RefreshResult, type SyncInfo } from '../../shared/sync'
 
 export type ConnState =
   | 'connecting'
@@ -211,6 +212,9 @@ const ON_DEMAND_SYNC = 6
 const HISTORY_SEND_TIMEOUT_MS = 15_000
 /** com a conexão aberta, mede o disco de novo a cada 10 min */
 const DISK_CHECK_MS = 10 * 60_000
+/** v0.20.0: a última vez que a base estava em dia (epoch ms) e a da última mensagem recebida: sobrevivem a reinícios */
+export const SYNCED_AT_SETTING = 'wa.syncedAt'
+export const LAST_MESSAGE_AT_SETTING = 'wa.lastMessageAt'
 
 const noop = () => {}
 const VERSION_FETCH_TIMEOUT_MS = 10_000
@@ -314,7 +318,7 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e))
  * Eventos: `'qr'(dataUrl)`, `'status'(ConnState)`, `'message'(NormalizedMessage)`,
  * `'disk'(low: boolean)` (só quando muda), `'contacts'()` (nomes de contatos mudaram), `'send'(jid)` (um envio mudou de estado),
  * `'participantsAdded'(groupJid)` (v0.11.0: entrou gente num grupo).
- * `'sendSignal'(code)` (v0.15.0: o WhatsApp sinalizou excesso de envios ou restrição num envio; só o código curto).
+ * `'sendSignal'(code)` (v0.15.0: o WhatsApp sinalizou excesso de envios ou restrição num envio; só o código curto). `'sync'()` (v0.20.0: "Mensagens em dia" mudou).
  */
 export class WhatsAppClient extends EventEmitter {
   private readonly policy: ReconnectPolicy
@@ -376,6 +380,16 @@ export class WhatsAppClient extends EventEmitter {
   /** v0.15.0: os ids das últimas mensagens enviadas por este app (o recibo de erro de uma delas é um sinal) */
   private recentSendIds = new Set<string>()
   private readonly rng: () => number
+  /** v0.20.0: o WhatsApp avisou, neste socket, que já entregou o que estava pendente */
+  private pendingDelivered = false
+  /** v0.20.0: desde quando a base está em dia em tempo real (null = não está) */
+  private liveSince: number | null = null
+  /** v0.20.0: a última vez que a base estava comprovadamente em dia (guardada em `wa.syncedAt`) */
+  private syncedAt: number | null = null
+  /** v0.20.0: a última mensagem recebida do WhatsApp em tempo real (guardada em `wa.lastMessageAt`) */
+  private lastMessageAt: number | null = null
+  private lastRefreshAt = -Infinity
+  private syncTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly deps: WhatsAppClientDeps) {
     super()
@@ -392,6 +406,16 @@ export class WhatsAppClient extends EventEmitter {
     } catch {
       // banco sem os pares: aprende de novo
     }
+    const stored = (k: string) => {
+      try {
+        const n = Number(deps.repo.getSetting(k) ?? 0)
+        return Number.isFinite(n) && n > 0 ? n : null
+      } catch {
+        return null
+      }
+    }
+    this.syncedAt = stored(SYNCED_AT_SETTING)
+    this.lastMessageAt = stored(LAST_MESSAGE_AT_SETTING)
     deps.queue.register('download_audio', (p, signal) => this.downloadAudio(p, signal))
     // v0.16.0 (Adendo v3.0): anexos que vão ao Copiloto (limitador próprio; pausa junto com os áudios)
     deps.queue.register('download_media', (p, signal) => this.downloadAttachment(p, signal))
@@ -431,6 +455,90 @@ export class WhatsAppClient extends EventEmitter {
     return this.diskLow
   }
 
+  /** v0.20.0: "Mensagens em dia": se a base está atualizada em relação ao WhatsApp. */
+  getSyncInfo(): SyncInfo {
+    const live = this.status === 'open' && this.liveSince !== null
+    const wait = this.lastRefreshAt + SYNC_LIMITS.refreshEveryMs
+    return {
+      state: live ? 'live' : this.status === 'open' ? 'catching_up' : 'offline',
+      upToDateAt: live ? this.liveSince : this.syncedAt,
+      lastMessageAt: this.lastMessageAt,
+      refreshAvailableAt: wait > this.deps.clock.now() ? wait : null
+    }
+  }
+
+  /**
+   * v0.20.0: "Atualizar mensagens": refaz a conexão agora (o WhatsApp entrega, ao reconectar, o que ficou pendente).
+   * No máximo uma vez por minuto; nunca com um envio na fila ou saindo (uma conexão nova cancelaria o envio confirmado).
+   */
+  async refreshConnection(): Promise<RefreshResult> {
+    if (!this.running) return { ok: false, reason: 'not_running', message: SYNC_TEXT.notRunning }
+    if (this.status === 'needs_qr') return { ok: false, reason: 'needs_qr', message: SYNC_TEXT.needsQr }
+    const now = this.deps.clock.now()
+    if (now - this.lastRefreshAt < SYNC_LIMITS.refreshEveryMs) return { ok: false, reason: 'too_soon', message: SYNC_TEXT.tooSoon }
+    let sending = this.inFlight.size > 0
+    try {
+      sending ||= this.deps.repo.sends.listByStatus('queued', 'typing', 'sending').length > 0
+    } catch {
+      // banco fechado: o próprio reconectar não acontece
+    }
+    if (sending) return { ok: false, reason: 'sending', message: SYNC_TEXT.sending }
+    this.lastRefreshAt = now
+    this.diag('wa_refresh', `atualizar mensagens (estava ${this.status ?? 'sem estado'})`)
+    this.clearRetry()
+    this.dropSocket()
+    this.schedule(() => this.connect())
+    await this.whenIdle()
+    this.emit('sync')
+    return { ok: true }
+  }
+
+  /** v0.20.0: a base ficou em dia agora (o WhatsApp entregou os pendentes, ou o prazo de espera passou). */
+  private markLive(how: 'whatsapp' | 'prazo'): void {
+    if (this.status !== 'open' || this.liveSince !== null) return
+    this.clearSyncTimer()
+    const now = this.deps.clock.now()
+    this.liveSince = now
+    this.diag('wa_synced', how === 'whatsapp' ? 'pendentes entregues pelo WhatsApp' : 'em dia por prazo (sem o aviso do WhatsApp)')
+    this.saveSync(now)
+    this.armHeartbeat()
+    this.emit('sync')
+  }
+
+  /** v0.20.0: a conexão saiu de `open`: a base ficou em dia até agora (se estava). */
+  private leaveLive(): void {
+    this.clearSyncTimer()
+    if (this.liveSince === null) return
+    this.liveSince = null
+    this.saveSync(this.deps.clock.now())
+    this.emit('sync')
+  }
+
+  private saveSync(at: number): void {
+    this.syncedAt = at
+    try {
+      this.deps.repo.setSetting(SYNCED_AT_SETTING, String(at))
+      if (this.lastMessageAt !== null) this.deps.repo.setSetting(LAST_MESSAGE_AT_SETTING, String(this.lastMessageAt))
+    } catch {
+      // banco fechado: só a hora mostrada fica mais antiga
+    }
+  }
+
+  private armHeartbeat(): void {
+    this.clearSyncTimer()
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = null
+      if (this.status !== 'open' || this.liveSince === null) return
+      this.saveSync(this.deps.clock.now())
+      this.armHeartbeat()
+    }, SYNC_LIMITS.heartbeatMs)
+  }
+
+  private clearSyncTimer(): void {
+    if (this.syncTimer) clearTimeout(this.syncTimer)
+    this.syncTimer = null
+  }
+
   /** Mede o disco agora (botão "Retomar"): com espaço e conexão aberta, retoma os downloads. */
   async recheckDisk(): Promise<void> {
     this.schedule(() => this.checkDisk())
@@ -446,6 +554,7 @@ export class WhatsAppClient extends EventEmitter {
 
   async stop(): Promise<void> {
     this.running = false
+    this.leaveLive()
     this.clearRetry()
     this.clearStable()
     this.clearDiskTimer()
@@ -513,6 +622,7 @@ export class WhatsAppClient extends EventEmitter {
   private setStatus(s: ConnState): void {
     // downloads de mídia só com a conexão aberta (a volta é em onOpen, depois de checar o disco)
     if (s !== 'open') {
+      this.leaveLive()
       this.openedAt = null
       this.deps.queue.pauseType('download_audio')
       this.deps.queue.pauseType('download_media')
@@ -634,6 +744,7 @@ export class WhatsAppClient extends EventEmitter {
     this.qrLogged = false
     this.qrThisSocket = false
     this.socketProgressed = false
+    this.pendingDelivered = false
     await this.auth?.close()
     const auth = await this.authStateFactory(this.deps.authDir, this.deps.backupDir)
     if (gen !== this.gen || !this.running) return
@@ -684,7 +795,11 @@ export class WhatsAppClient extends EventEmitter {
         if (r.inserted > 0 && (onDemand || this.qrThisSocket) && (!forImport || r.recent > 0)) this.emit('history', { inserted: r.inserted, onDemand })
       }
     )
-    on('messages.upsert', async (u: { messages: WAMessage[] }) => void (await this.ingest(u.messages ?? [])))
+    on('messages.upsert', async (u: { messages: WAMessage[] }) => {
+      const r = await this.ingest(u.messages ?? [])
+      // v0.20.0: a hora da última mensagem recebida (vai ao disco com a hora "em dia")
+      if (r.inserted > 0) this.lastMessageAt = this.deps.clock.now()
+    })
     // v0.15.0: o recibo de erro de uma mensagem que ESTE app enviou (463 conta restrita, 429 excesso): só o código vai adiante
     on('messages.update', (us: Array<{ key?: { id?: string | null; fromMe?: boolean | null } | null; update?: { status?: unknown; messageStubParameters?: unknown } | null }>) => {
       for (const u of Array.isArray(us) ? us : []) {
@@ -708,8 +823,14 @@ export class WhatsAppClient extends EventEmitter {
     qr?: string
     lastDisconnect?: { error?: unknown }
     reachoutTimeLock?: { isActive?: boolean } | null
+    receivedPendingNotifications?: boolean
   }): Promise<void> {
     if (u.connection) this.diag('wa_connection_update', u.connection)
+    // v0.20.0: o WhatsApp terminou de entregar o que chegou enquanto o aparelho estava desconectado
+    if (u.receivedPendingNotifications === true) {
+      this.pendingDelivered = true
+      this.markLive('whatsapp')
+    }
     // v0.15.0: a conta ficou temporariamente impedida de iniciar conversas (restrição do WhatsApp)
     if (u.reachoutTimeLock?.isActive === true) this.sendSignal('account_restricted', 'restricao')
     if (u.qr) {
@@ -752,6 +873,16 @@ export class WhatsAppClient extends EventEmitter {
     }
     this.openedAt = this.deps.clock.now()
     this.setStatus('open')
+    // v0.20.0: o aviso de "pendentes entregues" pode ter chegado antes; senão espera por ele (com um prazo)
+    if (this.pendingDelivered) this.markLive('whatsapp')
+    else {
+      this.clearSyncTimer()
+      this.syncTimer = setTimeout(() => {
+        this.syncTimer = null
+        this.markLive('prazo')
+      }, SYNC_LIMITS.catchUpFallbackMs)
+    }
+    this.emit('sync')
     this.deps.queue.resumeType('fetch_profile')
     this.deps.queue.resumeType('send_message')
     this.deps.repo.logEvent('wa_open', 'conectado')

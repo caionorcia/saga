@@ -1153,3 +1153,26 @@ outra pessoa → só o nome, nunca o telefone), `direction`, `message_type`, `se
 - Pausada, a importação pode continuar de qualquer uma das duas formas.
 - "Pausar" agora também encerra o pedido ao celular dessa importação que ainda estava em andamento. A busca manual não é tocada.
 - Para o Copiloto nada muda: o mesmo evento com `historical: true`.
+
+## SagaZap 0.20.0: "Mensagens em dia" e outros grupos da equipe (contrato v1.9)
+
+- **"Mensagens em dia"** (lista de conversas). O cliente marca a base como em dia quando o WhatsApp avisa que entregou os
+  pendentes (`connection.update` com `receivedPendingNotifications: true`, que pode vir antes ou depois do `open`). Sem o
+  aviso, considera em dia 3 min depois de abrir. Com a conexão aberta, a hora fica no disco (`wa.syncedAt`), renovada a
+  cada minuto. Ao sair de `open`, guarda a hora da queda. A hora da última mensagem em tempo real fica em
+  `wa.lastMessageAt`. `AppState.sync` traz `state` (`live`/`catching_up`/`offline`), `upToDateAt`, `lastMessageAt` e
+  `refreshAvailableAt`.
+- **"Atualizar mensagens"** (IPC `refreshMessages`, sem argumentos). Refaz a conexão: o WhatsApp entrega os pendentes ao
+  reconectar.
+  - No máximo 1 por minuto.
+  - Recusa se houver envio na fila ou saindo, porque uma conexão nova expira os envios confirmados.
+  - Recusa se estiver pedindo QR.
+  - Com uma parada guardada (`stopped_*`, `manual_retry_needed` ou falha no início), faz o mesmo que "Reconectar".
+  - Não segura os automáticos: isso só acontece num vínculo por QR.
+- **Outros grupos da equipe.** Além dos 4 fixos, até 10 chaves genéricas: `grupo_equipe_1` … `grupo_equipe_10`.
+  - O nome mostrado no Copiloto é o `chat.name`, ou seja, o nome do grupo no WhatsApp.
+  - Aceitam resposta do Copiloto (`REPLY_COLLECTIVE_KEYS`), como os outros grupos da equipe.
+  - A tela mostra um extra só depois de "Adicionar outro grupo da equipe". "Não usar" tira o grupo.
+  - O Copiloto precisa aceitar as chaves (CHECK de `whatsapp_messages.collective`, `sagazap_ingest_one`,
+    `responder_grupo_whatsapp` e `SAGAZAP_COLLECTIVES` na função). Antes disso, os eventos voltam `invalid`.
+

@@ -1,4 +1,5 @@
 import { shownName } from '../../../shared/names'
+import { SyncStatus } from './SyncStatus'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Contact, ContactKind } from '../../../shared/api'
 import { alertSeverity } from '../../../shared/triage'
@@ -300,6 +301,7 @@ export function ContactList({ selected, onSelect, request, onOpenHit }: Props) {
             Foco
           </button>
         </div>
+        <SyncStatus />
         <SearchBox
           ref={searchRef}
           value={searchText}

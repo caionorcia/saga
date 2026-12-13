@@ -76,13 +76,28 @@ afterEach(() => {
 
 describe('v0.17.0 grupos da equipe (contrato v1.7)', () => {
   it('as chaves do contrato e os grupos que aceitam resposta', () => {
-    expect(TEAM_KEYS).toEqual(['grupo_financeiro', 'grupo_mentores', 'grupo_operacoes', 'grupo_video_tasks'])
-    expect(TEAM_SLOTS.map((s) => s.label)).toEqual(['Financeiro', 'Mentores', 'Operações', 'Video Tasks'])
-    expect([...REPLY_COLLECTIVE_KEYS].sort()).toEqual(['grupo_avisos', 'grupo_financeiro', 'grupo_mentores', 'grupo_operacoes', 'grupo_video_tasks'])
+    const extras = Array.from({ length: 10 }, (_, i) => `grupo_equipe_${i + 1}`)
+    // v0.20.0 (contrato v1.9): os 4 fixos + até 10 "outros grupos da equipe"
+    expect(TEAM_KEYS).toEqual(['grupo_financeiro', 'grupo_mentores', 'grupo_operacoes', 'grupo_video_tasks', ...extras])
+    expect(TEAM_SLOTS.filter((s) => !s.extra).map((s) => s.label)).toEqual(['Financeiro', 'Mentores', 'Operações', 'Video Tasks'])
+    expect(TEAM_SLOTS.filter((s) => s.extra).map((s) => s.key)).toEqual(extras)
+    expect([...REPLY_COLLECTIVE_KEYS].sort()).toEqual(['grupo_avisos', 'grupo_financeiro', 'grupo_mentores', 'grupo_operacoes', 'grupo_video_tasks', ...extras].sort())
     // as duas comunidades e o SOS Tráfego: só de leitura
     const readOnly = MEMBERSHIP_KEYS.filter((k) => k !== 'grupo_avisos')
     expect(readOnly).toHaveLength(3)
     for (const k of readOnly) expect(collectiveAcceptsReply(k)).toBe(false)
+  })
+
+  it('v0.20.0: um "outro grupo da equipe" vai como chat.collective grupo_equipe_N, aceita resposta e sai com "Não usar"', () => {
+    expect(sync.membership.setTeamGroup('grupo_equipe_1', G_FIN)).toBe(true)
+    expect(sync.membership.collectiveJids().get(G_FIN)).toBe('grupo_equipe_1')
+    expect(collectiveAcceptsReply('grupo_equipe_1')).toBe(true)
+    const v = sync.membership.teamView(new Set())
+    expect(v.slots.find((s) => s.key === 'grupo_equipe_1')).toMatchObject({ extra: true, jid: G_FIN })
+    expect(v.slots.filter((s) => s.extra && s.jid === null)).toHaveLength(9)
+    expect(sync.membership.setTeamGroup('grupo_equipe_1', null)).toBe(true)
+    expect(sync.membership.collectiveJids().has(G_FIN)).toBe(false)
+    expect(sync.membership.setTeamGroup('grupo_equipe_11' as never, G_FIN)).toBe(false)
   })
 
   it('mensagens vão com chat.collective da equipe e phones vazio; remetentes pelas regras da v1.5; só eventos message', async () => {

@@ -26,6 +26,7 @@ import type {
   SettingsView
 } from '../../../shared/api'
 import { NOT_CONFIRMED_TEXT, SEND_LIMITS, SEND_REFUSAL_TEXT } from '../../../shared/send'
+import { SYNC_LIMITS, SYNC_TEXT } from '../../../shared/sync'
 import { MEMBERSHIP_LIMITS, MEMBERSHIP_SLOTS, MEMBERSHIP_TEXT, TEAM_SLOTS, type TeamGroupsView, type MembershipGroupOption, type MembershipSlotView } from '../../../shared/membership'
 import { COPILOTO_TEXT, CONVO_TEST, FOLLOWUP_LIMITS, FOLLOWUP_REASON, FOLLOWUP_TEXT, HISTORY_IMPORT_TEXT, isCopilotoUrl, type CampaignView, type ConvoView, type CopilotoStatus, type FollowupView, type HistoryImportView } from '../../../shared/copiloto'
 
@@ -127,6 +128,8 @@ export interface FakeOptions {
    * esperam); padrão: sem pausa
    */
   sendBreak?: boolean
+  /** v0.20.0: `?sync=offline|catching`: "Mensagens em dia" sem conexão (em dia até ontem) ou recebendo os pendentes */
+  sync?: 'offline' | 'catching'
   /** v0.18.0: o limite diário dos follow-ups automáticos salvo (padrão 30; acima de 50 mostra o aviso) */
   autoPerDay?: number
 }
@@ -162,6 +165,14 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     }
   }
   const state: AppState = { ...DEFAULT_STATE, ...opts.state }
+  // v0.20.0: "Mensagens em dia"
+  const syncNow = Date.now()
+  state.sync = opts.sync === 'offline'
+    ? { state: 'offline', upToDateAt: syncNow - 20 * 3_600_000, lastMessageAt: syncNow - 20 * 3_600_000 - 4 * 60_000, refreshAvailableAt: null }
+    : opts.sync === 'catching'
+      ? { state: 'catching_up', upToDateAt: syncNow - 3 * 3_600_000, lastMessageAt: syncNow - 3 * 3_600_000, refreshAvailableAt: null }
+      : { state: 'live', upToDateAt: syncNow - 2 * 3_600_000, lastMessageAt: syncNow - 6 * 60_000, refreshAvailableAt: null }
+  if (opts.sync === 'offline' && !opts.state?.conn) state.conn = 'waiting_retry'
   const kb = createFakeKb(now, { empty: opts.emptyKb })
   const hidden = new Set<string>()
   const names = new Map<string, string>()
@@ -672,7 +683,7 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
     convosActive: 0,
     campaigns: { queued: 0, nextAt: null },
     membership: { slots: MEMBERSHIP_SLOTS.map((s) => ({ key: s.key, label: s.label, jid: null, name: null, last: null })), lastAttemptAt: null, lastProblem: null, manualAvailableAt: null },
-    team: { slots: TEAM_SLOTS.map((s) => ({ key: s.key, label: s.label, jid: null, name: null, excluded: false })) }
+    team: { slots: TEAM_SLOTS.map((s) => ({ key: s.key, label: s.label, extra: s.extra, jid: null, name: null, excluded: false })) }
   }
   /** v0.17.0: os grupos da equipe com a marca "excluído" de agora */
   const teamView = (): TeamGroupsView => {
@@ -1095,6 +1106,20 @@ export function createFakeSaga(opts: FakeOptions = {}): FakeControl {
       emitState()
       return { ...state.updateCheck }
     },
+    refreshMessages: async () => {
+      const now = Date.now()
+      if (state.sync?.refreshAvailableAt && state.sync.refreshAvailableAt > now) return { ok: false, reason: 'too_soon', message: SYNC_TEXT.tooSoon }
+      const prev = state.sync ?? { state: 'offline', upToDateAt: null, lastMessageAt: null, refreshAvailableAt: null }
+      state.conn = 'open'
+      state.retryAt = null
+      state.sync = { ...prev, state: 'catching_up', refreshAvailableAt: now + SYNC_LIMITS.refreshEveryMs }
+      emitState()
+      setTimeout(() => {
+        state.sync = { ...state.sync!, state: 'live', upToDateAt: Date.now(), lastMessageAt: Date.now() }
+        emitState()
+      }, 2500)
+      return { ok: true }
+    },
     retryFailedJobs: async () => {
       const n = state.queue.failed
       state.queue = { ...state.queue, failed: 0 }
@@ -1435,7 +1460,7 @@ export async function installFakeSaga(): Promise<void> {
   if (patch.conn === 'waiting_retry' && patch.retryAt === undefined) patch.retryAt = Date.now() + 2 * 60_000
   const t = params.get('theme')
   const theme = t === 'light' || t === 'dark' || t === 'system' ? t : undefined
-  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', sendBreak: params.get('break') === '1', ...(params.get('perday') ? { autoPerDay: Number(params.get('perday')) } : {}), ...(['running', 'paused', 'server', 'done'].includes(params.get('import') ?? '') ? { historyImport: params.get('import') as 'running' | 'paused' | 'server' | 'done' } : {}), campaign: params.get('campaign') === 'auto' || params.get('campaign') === 'brake' ? (params.get('campaign') as 'auto' | 'brake') : params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
+  const ctl = createFakeSaga({ state: patch, aiDelayMs: 600, theme, outsideHours: params.get('hours') === 'outside', followups: params.get('followups') !== '0', autoFollowups: params.get('auto') === '1', oldHistory: params.get('old') === '1', membership: params.get('membership') === '1', excluded: params.get('excluded') === '1', sendBreak: params.get('break') === '1', ...(params.get('sync') === 'offline' || params.get('sync') === 'catching' ? { sync: params.get('sync') as 'offline' | 'catching' } : {}), ...(params.get('perday') ? { autoPerDay: Number(params.get('perday')) } : {}), ...(['running', 'paused', 'server', 'done'].includes(params.get('import') ?? '') ? { historyImport: params.get('import') as 'running' | 'paused' | 'server' | 'done' } : {}), campaign: params.get('campaign') === 'auto' || params.get('campaign') === 'brake' ? (params.get('campaign') as 'auto' | 'brake') : params.get('campaign') === '1', ...(params.get('convo') === 'draft' || params.get('convo') === 'needs' ? { convo: params.get('convo') as 'draft' | 'needs' } : {}) })
   window.saga = ctl.api
   window.__sagaFake = ctl
 }

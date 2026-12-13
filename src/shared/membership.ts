@@ -23,14 +23,37 @@ export const isMembershipKey = (v: unknown): v is MembershipKey => typeof v === 
  * (`chat.collective`), mas NÃO entram na conferência dos mentorados (nada de `group_membership` para eles). O Copiloto
  * pode responder neles (avulso pela fila de sempre).
  */
-export const TEAM_SLOTS = [
+const TEAM_FIXED = [
   { key: 'grupo_financeiro', label: 'Financeiro' },
   { key: 'grupo_mentores', label: 'Mentores' },
   { key: 'grupo_operacoes', label: 'Operações' },
   { key: 'grupo_video_tasks', label: 'Video Tasks' }
 ] as const
 
-export type TeamKey = (typeof TEAM_SLOTS)[number]['key']
+/**
+ * v0.20.0 (contrato v1.9 do Copiloto): mais grupos da equipe, além dos 4 fixos. Chaves genéricas numeradas; o nome que
+ * aparece no Copiloto é o do grupo no WhatsApp (`chat.name`). Valem as mesmas regras dos grupos da equipe (o Copiloto
+ * pode responder neles).
+ */
+export const TEAM_EXTRA_KEYS = [
+  'grupo_equipe_1',
+  'grupo_equipe_2',
+  'grupo_equipe_3',
+  'grupo_equipe_4',
+  'grupo_equipe_5',
+  'grupo_equipe_6',
+  'grupo_equipe_7',
+  'grupo_equipe_8',
+  'grupo_equipe_9',
+  'grupo_equipe_10'
+] as const
+
+export type TeamKey = (typeof TEAM_FIXED)[number]['key'] | (typeof TEAM_EXTRA_KEYS)[number]
+
+export const TEAM_SLOTS: ReadonlyArray<{ key: TeamKey; label: string; extra: boolean }> = [
+  ...TEAM_FIXED.map((s) => ({ key: s.key, label: s.label, extra: false })),
+  ...TEAM_EXTRA_KEYS.map((key, i) => ({ key, label: `Outro grupo da equipe ${i + 1}`, extra: true }))
+]
 
 export const TEAM_KEYS: ReadonlyArray<TeamKey> = TEAM_SLOTS.map((s) => s.key)
 
@@ -43,7 +66,7 @@ export type CollectiveKey = MembershipKey | TeamKey
  * v0.17.0 (contrato v1.7): os grupos coletivos em que o Copiloto pode responder (avulso). Os outros (as comunidades e o
  * SOS Tráfego) são só de leitura: uma resposta para eles volta como `failed` com `grupo_somente_leitura`.
  */
-export const REPLY_COLLECTIVE_KEYS: ReadonlySet<string> = new Set<CollectiveKey>(['grupo_avisos', 'grupo_financeiro', 'grupo_mentores', 'grupo_operacoes', 'grupo_video_tasks'])
+export const REPLY_COLLECTIVE_KEYS: ReadonlySet<string> = new Set<CollectiveKey>(['grupo_avisos', ...TEAM_KEYS])
 
 export const collectiveAcceptsReply = (key: string): boolean => REPLY_COLLECTIVE_KEYS.has(key)
 
@@ -51,6 +74,8 @@ export const collectiveAcceptsReply = (key: string): boolean => REPLY_COLLECTIVE
 export interface TeamSlotView {
   key: TeamKey
   label: string
+  /** v0.20.0: um dos "outros grupos da equipe" (aparece só depois de "Adicionar outro grupo da equipe") */
+  extra: boolean
   /** o grupo escolhido (null = "Não usar") */
   jid: string | null
   name: string | null
@@ -64,7 +89,10 @@ export interface TeamGroupsView {
 
 export const TEAM_TEXT = {
   excluded: "Este grupo está em 'Grupos que não vão ao Copiloto'. Tire de lá para as mensagens irem.",
-  invalid: 'Não foi possível escolher este grupo.'
+  invalid: 'Não foi possível escolher este grupo.',
+  add: '+ Adicionar outro grupo da equipe',
+  full: 'Já são 10 outros grupos da equipe (o máximo).',
+  remove: 'Tirar'
 } as const
 
 export const MEMBERSHIP_LIMITS = {

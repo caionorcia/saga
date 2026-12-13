@@ -152,6 +152,11 @@ export function MentorGroups({ view, enabled, onView }: { view: MembershipView; 
 export function TeamGroups({ view, onStatus }: { view: TeamGroupsView; onStatus: (s: CopilotoStatus) => void }) {
   const groups = useGroupOptions()
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null)
+  /** v0.20.0: os "outros grupos da equipe" abertos agora com "Adicionar" (ainda sem grupo escolhido) */
+  const [opened, setOpened] = useState<ReadonlySet<TeamKey>>(new Set())
+  const shown = view.slots.filter((s) => !s.extra || s.jid !== null || opened.has(s.key))
+  const nextExtra = view.slots.find((s) => s.extra && s.jid === null && !opened.has(s.key))
+  const extraNumber = new Map(view.slots.filter((s) => s.extra && (s.jid !== null || opened.has(s.key))).map((s, i) => [s.key, i + 1]))
 
   const pick = async (key: TeamKey, jid: string | null) => {
     setMsg(null)
@@ -171,11 +176,22 @@ export function TeamGroups({ view, onStatus }: { view: TeamGroupsView; onStatus:
       <h3 id="copiloto-tgroups-title">Grupos da equipe</h3>
       <p className="help">
         Escolha qual grupo do WhatsApp é cada um. As mensagens desses grupos vão para o Copiloto (de quem não é mentorado
-        nem da equipe, vai só o nome) e o Copiloto pode responder neles. Não geram alertas nem resumos.
+        nem da equipe, vai só o nome) e o Copiloto pode responder neles. Não geram alertas nem resumos. Tem outro grupo
+        interno? Use "Adicionar outro grupo da equipe": no Copiloto ele aparece com o nome do grupo no WhatsApp.
       </p>
       <div className="mgroups">
-        {view.slots.map((s) => (
-          <SlotPicker key={s.key} prefix="tgroup" slotKey={s.key} label={s.label} jid={s.jid} name={s.name} groups={groups} noneLabel="Não usar" onPick={(jid) => void pick(s.key, jid)}>
+        {shown.map((s) => (
+          <SlotPicker
+            key={s.key}
+            prefix="tgroup"
+            slotKey={s.key}
+            label={s.extra ? `Outro grupo da equipe ${extraNumber.get(s.key) ?? ''}`.trim() : s.label}
+            jid={s.jid}
+            name={s.name}
+            groups={groups}
+            noneLabel={s.extra ? 'Não usar (tira este grupo)' : 'Não usar'}
+            onPick={(jid) => void pick(s.key, jid)}
+          >
             {s.excluded && (
               <p className="field-error small" data-testid={`tgroup-excluded-${s.key}`}>
                 {TEAM_TEXT.excluded}
@@ -183,6 +199,23 @@ export function TeamGroups({ view, onStatus }: { view: TeamGroupsView; onStatus:
             )}
           </SlotPicker>
         ))}
+      </div>
+      <div className="tgroup-add-row">
+        {nextExtra ? (
+          <button
+            type="button"
+            className="btn btn-small"
+            data-testid="tgroup-add"
+            onClick={() => {
+              setMsg(null)
+              setOpened((o) => new Set([...o, nextExtra.key]))
+            }}
+          >
+            {TEAM_TEXT.add}
+          </button>
+        ) : (
+          <p className="muted small">{TEAM_TEXT.full}</p>
+        )}
       </div>
       <Info summary="O que vai para o Copiloto?">
         As mensagens dos últimos 30 dias e as novas. De quem é mentorado ou da equipe, vai o telefone; das outras pessoas,

@@ -602,6 +602,10 @@ O que acontece:
 - **O Copiloto pode responder** nesses grupos e também no **Grupo de Avisos**. A resposta chega como as outras mensagens do Copiloto (aparece na conversa do grupo, com o nome de quem escreveu) e sai pelo seu WhatsApp com as mesmas travas de sempre: horário de envio, ritmo entre envios, limite por dia, freio, nunca duas vezes e só para grupo com mensagem de outra pessoa nos últimos 30 dias.
 - Nas comunidades e no SOS Tráfego o Copiloto só lê: uma resposta para eles nunca sai e volta para a equipe como "grupo só de leitura".
 - Se um grupo escolhido estiver em **Grupos que não vão ao Copiloto**, aparece o aviso "Este grupo está em 'Grupos que não vão ao Copiloto'. Tire de lá para as mensagens irem." Enquanto estiver lá, nada dele vai ao Copiloto e nenhuma resposta sai nele.
+
+#### Outros grupos da equipe (versão 0.20.0)
+
+Criou mais um grupo interno? Em **Grupos da equipe**, clique em **+ Adicionar outro grupo da equipe** e escolha o grupo na lista. Dá para adicionar até 10. No Copiloto ele aparece com o nome do grupo no WhatsApp e vale tudo o que vale para os outros grupos da equipe, inclusive a resposta pelo Copiloto. Para tirar, escolha **Não usar (tira este grupo)**. Precisa da versão do Copiloto que aceita esses grupos (contrato v1.9).
 - A linha **Grupos coletivos: N mensagens enviadas** conta os grupos da mentoria e os da equipe juntos.
 
 ## 5. O que significa a faixa de cima
@@ -619,6 +623,16 @@ A faixa no topo mostra como o SagaZap está.
 Outros avisos: **Desconectado — tente de novo** (clique em **Reconectar**); **Conta restrita pelo WhatsApp** (o WhatsApp limitou a conta: o SagaZap para tudo e mostra um aviso vermelho; use o WhatsApp só pelo celular por alguns dias e, quando quiser voltar, clique em **Reconectar**); **Conectado em outro lugar** (feche o outro aparelho ou programa e clique em **Reconectar**); **Versão do app desatualizada** (o WhatsApp recusou a conexão mesmo depois de o SagaZap buscar a versão mais nova do WhatsApp Web: clique em **Reconectar**; se continuar, instale a versão nova do SagaZap, veja "Atualizações"). Os avisos de conta restrita e de conectado em outro lugar continuam valendo mesmo se você fechar e abrir o SagaZap: ele só volta a se conectar quando você clicar em **Reconectar**. Já o de versão desatualizada some ao abrir o SagaZap de novo: ele busca a versão mais nova e tenta outra vez.
 
 Também podem aparecer avisos sobre a transcrição dos áudios: **Transcrição pausada — confira a chave** (a chave não está configurada ou foi recusada: veja em **Configurações**), **Transcrição pausada — teto de gasto de hoje atingido** (só com a transcrição paga da OpenAI; volta sozinha no dia seguinte, ou aumente o teto em **Configurações**) e **Sem internet — transcrição volta em instantes**.
+
+### "Mensagens em dia" (versão 0.20.0)
+
+No alto da lista de conversas aparece se as mensagens do computador estão iguais às do WhatsApp:
+
+- **Mensagens em dia · Última mensagem hoje às 14:42**: conectado, e o WhatsApp já entregou tudo o que estava pendente. Daqui em diante cada mensagem chega na hora.
+- **Atualizando…**: acabou de conectar e está recebendo o que chegou enquanto estava desconectado.
+- **Sem conexão · Última atualização ontem às 18:47**: até essa hora as mensagens estavam completas. Depois dela, o que chegou no WhatsApp ainda não está aqui.
+
+O botão **Atualizar mensagens** reconecta na hora, e o WhatsApp entrega o que ficou pendente. Ele funciona no máximo uma vez por minuto, e não roda enquanto um envio estiver saindo, porque reconectar cancelaria esse envio. Se o SagaZap estiver parado (por exemplo, "Conectado em outro lugar"), o botão faz o mesmo que **Reconectar**. Se pedir QR Code, leia o QR primeiro. O celular precisa estar ligado e com internet.
 
 ### Apareceu "vincule novamente"
 

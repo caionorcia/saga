@@ -2187,4 +2187,74 @@ describe('WhatsAppClient', () => {
       noWrites()
     })
   })
+
+  describe('v0.20.0 "Mensagens em dia"', () => {
+    const SYNC_SETTING = 'wa.syncedAt'
+
+    it('conectado: espera o aviso do WhatsApp de "pendentes entregues"; então em dia em tempo real', async () => {
+      expect(client.getSyncInfo()).toMatchObject({ state: 'offline', upToDateAt: null })
+      await emit('connection.update', { connection: 'open' })
+      expect(client.getSyncInfo().state).toBe('catching_up')
+      await emit('connection.update', { receivedPendingNotifications: true })
+      expect(client.getSyncInfo()).toMatchObject({ state: 'live', upToDateAt: NOW })
+      expect(repo.getSetting(SYNC_SETTING)).toBe(String(NOW))
+    })
+
+    it('o aviso chegando antes do open também vale', async () => {
+      await emit('connection.update', { receivedPendingNotifications: true })
+      expect(client.getSyncInfo().state).toBe('offline')
+      await emit('connection.update', { connection: 'open' })
+      expect(client.getSyncInfo().state).toBe('live')
+    })
+
+    it('a conexão caiu: fica a hora em que a base estava em dia (guardada, sobrevive a reinício); renovada a cada minuto', async () => {
+      await emit('connection.update', { connection: 'open', receivedPendingNotifications: true })
+      await advance(5 * 60_000)
+      expect(repo.getSetting(SYNC_SETTING)).toBe(String(NOW + 5 * 60_000))
+      await emit('messages.upsert', { messages: [wamsg({ id: 'nova', ts: NOW + 5 * 60_000 })] })
+      expect(client.getSyncInfo().lastMessageAt).toBe(NOW + 5 * 60_000)
+      await advance(30_000)
+      await close(500)
+      const info = client.getSyncInfo()
+      expect(info).toMatchObject({ state: 'offline', upToDateAt: NOW + 5 * 60_000 + 30_000 })
+      expect(repo.getSetting(SYNC_SETTING)).toBe(String(NOW + 5 * 60_000 + 30_000))
+      expect(repo.getSetting('wa.lastMessageAt')).toBe(String(NOW + 5 * 60_000))
+    })
+
+    it('sem o aviso do WhatsApp: em dia depois de 3 min conectado', async () => {
+      await emit('connection.update', { connection: 'open' })
+      await advance(3 * 60_000 - 1000)
+      expect(client.getSyncInfo().state).toBe('catching_up')
+      await advance(1000)
+      expect(client.getSyncInfo().state).toBe('live')
+      expect(diagLines.some(([k, d]) => k === 'wa_synced' && d.includes('prazo'))).toBe(true)
+    })
+
+    it('"Atualizar mensagens": refaz a conexão; no máximo uma vez por minuto; nunca com envio saindo', async () => {
+      await emit('connection.update', { connection: 'open', receivedPendingNotifications: true })
+      expect(sockets).toHaveLength(1)
+      expect(await client.refreshConnection()).toEqual({ ok: true })
+      expect(sockets).toHaveLength(2)
+      expect(client.getSyncInfo()).toMatchObject({ state: 'offline', refreshAvailableAt: NOW + 60_000 })
+      const again = await client.refreshConnection()
+      expect(again).toMatchObject({ ok: false, reason: 'too_soon' })
+      expect(sockets).toHaveLength(2)
+      await emit('connection.update', { connection: 'open', receivedPendingNotifications: true })
+      expect(client.getSyncInfo().state).toBe('live')
+      await advance(60_000)
+      ;(client as any).inFlight.set(99, 1)
+      expect(await client.refreshConnection()).toMatchObject({ ok: false, reason: 'sending' })
+      ;(client as any).inFlight.clear()
+      expect(sockets).toHaveLength(2)
+      expect(await client.refreshConnection()).toEqual({ ok: true })
+      expect(sockets).toHaveLength(3)
+    })
+
+    it('pedindo o QR Code: não reconecta (o aviso do alto da tela manda ler o QR)', async () => {
+      await emit('connection.update', { qr: '2@abc,def,ghi' })
+      expect(await client.refreshConnection()).toMatchObject({ ok: false, reason: 'needs_qr' })
+      expect(sockets).toHaveLength(1)
+    })
+  })
 })
+

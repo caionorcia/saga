@@ -71,7 +71,7 @@ describe('Grupos da equipe (v0.17.0)', () => {
     mount(false)
     const card = await screen.findByTestId('copiloto-tgroups')
     expect(within(card).getByRole('heading', { name: 'Grupos da equipe' })).toBeTruthy()
-    for (const s of TEAM_SLOTS) {
+    for (const s of TEAM_SLOTS.filter((x) => !x.extra)) {
       const sel = within(card).getByLabelText(s.label) as HTMLSelectElement
       expect(sel.value).toBe('')
       expect(sel.options[0].textContent).toBe('Não usar')
@@ -88,4 +88,21 @@ describe('Grupos da equipe (v0.17.0)', () => {
     await ctl.api.copilotoSave({ excludeGroup: { jid: '120363000000000107@g.us', excluded: true } })
     expect((await screen.findByTestId('tgroup-excluded-grupo_financeiro', {}, { timeout: 7000 })).textContent).toBe(TEAM_TEXT.excluded)
   }, 10_000)
+
+  it('v0.20.0: os "outros grupos da equipe" ficam escondidos até "Adicionar"; o novo salva como grupo_equipe_1', async () => {
+    mount(false)
+    const card = await screen.findByTestId('copiloto-tgroups')
+    expect(within(card).queryByLabelText('Outro grupo da equipe 1')).toBeNull()
+    fireEvent.click(within(card).getByTestId('tgroup-add'))
+    const sel = within(card).getByLabelText('Outro grupo da equipe 1') as HTMLSelectElement
+    expect(sel.options[0].textContent).toBe('Não usar (tira este grupo)')
+    await waitFor(() => expect(sel.options.length).toBeGreaterThan(2))
+    fireEvent.change(sel, { target: { value: '120363000000000107@g.us' } })
+    await waitFor(() =>
+      expect(ctl.calls.some((c) => c.method === 'copilotoSave' && JSON.stringify(c.args[0]) === JSON.stringify({ teamGroup: { key: 'grupo_equipe_1', jid: '120363000000000107@g.us' } }))).toBe(true)
+    )
+    // o próximo "Adicionar" abre o 2
+    fireEvent.click(within(card).getByTestId('tgroup-add'))
+    expect(within(card).getByLabelText('Outro grupo da equipe 2')).toBeTruthy()
+  })
 })

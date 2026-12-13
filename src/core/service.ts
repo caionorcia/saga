@@ -110,6 +110,7 @@ import {
   DRAFT_ID_RE
 } from '../shared/send'
 import { OUTSIDE_HOURS_REASON, formatNextWindow, isWithinSendHours, outsideHoursText, sendHoursInfo, type SendHoursInfo, type SendSchedule } from '../shared/sendHours'
+import { SYNC_TEXT, type RefreshResult, type SyncInfo } from '../shared/sync'
 import type {
   AiErrorCode,
   AnalysisResult,
@@ -130,7 +131,7 @@ const UNHIDDEN_KEY = 'migration.unhidden_jids'
 
 /** O que o serviço usa do cliente do WhatsApp (o real ou um falso nos testes / modo SAGA_FAKE_WA). */
 export interface WaClientLike {
-  on(event: 'qr' | 'status' | 'message' | 'disk' | 'contacts' | 'send' | 'membership' | 'paired' | 'history' | 'participantsAdded' | 'sendSignal', listener: (arg: any) => void): unknown
+  on(event: 'qr' | 'status' | 'message' | 'disk' | 'contacts' | 'send' | 'membership' | 'paired' | 'history' | 'participantsAdded' | 'sendSignal' | 'sync', listener: (arg: any) => void): unknown
   start(): Promise<void>
   stop(): Promise<void>
   manualReconnect(): Promise<void>
@@ -138,6 +139,10 @@ export interface WaClientLike {
   getStatus(): ConnState | null
   /** próxima tentativa de reconexão (epoch ms), ou null */
   getRetryAt?(): number | null
+  /** v0.20.0: "Mensagens em dia" (ausente no cliente falso antigo: a tela não mostra a linha) */
+  getSyncInfo?(): SyncInfo
+  /** v0.20.0: "Atualizar mensagens": refaz a conexão agora */
+  refreshConnection?(): Promise<RefreshResult>
   isDiskLow(): boolean
   recheckDisk(): Promise<void>
   /** geração da conexão atual (vai no job de cada envio: uma conexão nova invalida o que foi confirmado antes) */
@@ -735,6 +740,7 @@ export class SagaService extends EventEmitter {
       }
     })
     this.wa.on('disk', () => this.markState())
+    this.wa.on('sync', () => this.markState())
     // v0.8.1: participantes de grupo ou um @lid com telefone novo: o Copiloto confere de novo os grupos
     this.wa.on('membership', () => this.copiloto.membershipChanged())
     // v0.11.0 (Adendo v1.4): alguém entrou num grupo: se for um dos grupos da mentoria, a conferência dele em 2 min
@@ -937,6 +943,7 @@ export class SagaService extends EventEmitter {
       triage: this.repo.triageCounts(),
       sendHours: s.directSend ? this.outsideHours(s.sendSchedule) : null,
       sendBreakUntil: this.sendBreak.pauseUntil(),
+      sync: this.wa.getSyncInfo?.() ?? null,
       followupTestUntil: this.copiloto.followupTestUntil(),
       campaignBrake: this.anyAutoOn() ? this.copiloto.campaignBrake() : null,
       followupsAdoptPrompt: this.copiloto.followupsAdoptPrompt(),
@@ -1620,6 +1627,22 @@ export class SagaService extends EventEmitter {
     }
     await this.wa.manualReconnect()
     this.markState()
+  }
+
+  /**
+   * v0.20.0: "Atualizar mensagens" (lista de conversas). Conexão parada de vez (ou o início falhou): é o "Reconectar".
+   * Senão refaz a conexão, e o WhatsApp entrega o que ficou pendente.
+   */
+  async refreshMessages(): Promise<RefreshResult> {
+    const st = this.persistedStop ?? this.wa.getStatus()
+    if (this.startError || st === 'manual_retry_needed' || (st && st.startsWith('stopped_'))) {
+      await this.manualReconnect()
+      return { ok: true }
+    }
+    if (!this.wa.refreshConnection) return { ok: false, reason: 'not_running', message: SYNC_TEXT.notRunning }
+    const r = await this.wa.refreshConnection()
+    this.markState()
+    return r
   }
 
   async retryFailedJobs(): Promise<number> {

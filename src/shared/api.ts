@@ -20,6 +20,7 @@ import type {
 } from './backup'
 import type { PrepareSendInput, PrepareSendResult, SendAvulsaInput, SendKind, SendOptions, SendPreview, SendReplyInput, SendReplyResult, SendStatus, SendView } from './send'
 import type { SendHoursInfo, SendSchedule } from './sendHours'
+import type { RefreshResult, SyncInfo } from './sync'
 import type { MembershipCheckResult, MembershipGroupOption, MembershipKey, MembershipView } from './membership'
 import type { CopilotoCodeResult, CopilotoPatch, CopilotoRepairResult, HistoryImportAction, CopilotoSaveResult, CopilotoStatus, CopilotoTestResult, FollowupOpenResult, FollowupStatus, FollowupView, ConvoAction, ConvoActionResult, ConvoView, CampaignAction, CampaignActionResult, CampaignView, CampaignBrake } from './copiloto'
 import type { AlertQuality, ExportFeedbackOptions, ExportFeedbackResult, RateReason, ReplyDecision, ReplyReason } from './feedback'
@@ -123,6 +124,8 @@ export interface AppState {
   sendHours?: SendHoursInfo | null
   /** v0.18.0: a fila de envio está numa "Pausa maior" até (epoch ms): a barra mostra "Pausa de segurança: volta às HH:MM" */
   sendBreakUntil?: number | null
+  /** v0.20.0: "Mensagens em dia" na lista de conversas (null/ausente = não mostrar) */
+  sync?: SyncInfo | null
   /** v0.10.0: modo de teste dos follow-ups ligado até (epoch ms): a interface mostra a faixa de aviso */
   followupTestUntil?: number | null
   /** v0.15.0: as campanhas automáticas estão pausadas pelo freio (a barra mostra o aviso com "Liberar") */
@@ -307,6 +310,8 @@ export interface SagaApi {
   manualReconnect(): Promise<void>
   /** devolve quantos jobs voltaram para a fila */
   retryFailedJobs(): Promise<number>
+  /** v0.20.0: "Atualizar mensagens": refaz a conexão para o WhatsApp entregar o que ficou pendente */
+  refreshMessages(): Promise<RefreshResult>
   /** v0.12.3: "Dispensar" os áudios com falha (saem do contador; "Transcrever" na conversa tenta de novo). Quantos. */
   dismissFailedAudios(): Promise<number>
   /** baixa a nova versão (instala ao fechar o app); sem efeito se não houver atualização */
@@ -462,6 +467,7 @@ export const INVOKE_METHODS = [
   'resumeAll',
   'manualReconnect',
   'retryFailedJobs',
+  'refreshMessages',
   'dismissFailedAudios',
   'downloadUpdate',
   'checkForUpdates',

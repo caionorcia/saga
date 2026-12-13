@@ -727,3 +727,15 @@ select { font: inherit; color: inherit; width: 100%; border: 1px solid var(--bor
 /* v0.15.0: o freio das campanhas automáticas (barra do topo e Configurações) */
 .campaign-brake { margin: 8px 0 0; padding: 8px 12px; background: var(--error-bg); color: var(--text); border: 1px solid var(--error-border); border-radius: var(--radius); font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .campaign-brake-bar { margin: 0; border-radius: 0; border-width: 0 0 1px; justify-content: center; }
+
+/* v0.20.0: "Mensagens em dia" no alto da lista de conversas */
+.sync-line { display: grid; grid-template-columns: auto 1fr auto; align-items: center; column-gap: 8px; row-gap: 2px; margin: 0 0 8px; padding: 7px 8px 7px 10px; border-radius: 8px; border: 1px solid var(--border); font-size: 12.5px; line-height: 1.35; }
+.sync-title { grid-column: 2; font-size: 13px; }
+.sync-btn { grid-column: 3; grid-row: 1 / span 2; white-space: nowrap; }
+.sync-detail { grid-column: 2; color: var(--muted); }
+.sync-msg { grid-column: 1 / -1; color: var(--warn-text); margin-top: 4px; }
+.sync-warn { background: var(--warn-bg); border-color: var(--note-border); }
+.sync-warn .sync-detail { color: var(--warn-text); }
+.sync-line .dot { grid-row: 1; }
+.sync-warn .sync-btn { grid-column: 2 / -1; grid-row: auto; justify-self: start; margin-top: 5px; }
+.tgroup-add-row { margin: 10px 0 4px; }

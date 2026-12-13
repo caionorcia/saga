@@ -586,6 +586,22 @@ describe('SagaService', () => {
       expect(sockets.length).toBe(before + 2)
     })
 
+    it('v0.20.0: "Atualizar mensagens": com a conexão parada de vez é o Reconectar; senão refaz a conexão; o estado traz o sync', async () => {
+      await service.start()
+      expect(service.state().sync).toMatchObject({ state: 'offline' })
+      await close(440)
+      expect(service.state().conn).toBe('stopped_replaced')
+      const before = sockets.length
+      expect(await service.refreshMessages()).toEqual({ ok: true })
+      expect(sockets.length).toBe(before + 1)
+      expect(service.state().conn).toBe('connecting')
+      // ligado: refaz a conexão (no máximo 1 por minuto)
+      expect(await service.refreshMessages()).toEqual({ ok: true })
+      expect(sockets.length).toBe(before + 2)
+      expect(await service.refreshMessages()).toMatchObject({ ok: false, reason: 'too_soon' })
+      expect(sockets.length).toBe(before + 2)
+    })
+
     it('transcrição concluída depois da análise: a próxima leitura gera de novo', async () => {
       settings.save({ groqKey: GROQ_KEY })
       audio('au1')
