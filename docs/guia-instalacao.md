@@ -634,6 +634,10 @@ No alto da lista de conversas aparece se as mensagens do computador estão iguai
 
 O botão **Atualizar mensagens** reconecta na hora, e o WhatsApp entrega o que ficou pendente. Ele funciona no máximo uma vez por minuto, e não roda enquanto um envio estiver saindo, porque reconectar cancelaria esse envio. Se o SagaZap estiver parado (por exemplo, "Conectado em outro lugar"), o botão faz o mesmo que **Reconectar**. Se pedir QR Code, leia o QR primeiro. O celular precisa estar ligado e com internet.
 
+### Mensagens recebidas atrasadas (correção na versão 0.20.1)
+
+Em 14/12/2026 as respostas dos mentorados pararam de chegar ao SagaZap: só entravam aos poucos, a cada reconexão, com horas de atraso (o envio continuava normal). O registro mostrava "Stream Errored (ack)" várias vezes ao dia. A causa estava na biblioteca que conecta ao WhatsApp (Baileys 7.0.0-rc14): um erro ao ler uma mensagem podia parar a leitura das seguintes, e o WhatsApp, sem a confirmação, derrubava a conexão. A versão 0.20.1 usa a Baileys 7.0.2, que corrige isso (e traz correções de segurança). Nada muda na tela, e o vínculo com o celular continua o mesmo.
+
 ### Apareceu "vincule novamente"
 
 Acontece quando o aparelho é removido em **WhatsApp › Aparelhos conectados** no celular. Clique em **Reconectar**: o SagaZap mostra um QR Code novo por cima das conversas. No celular, abra **WhatsApp › Aparelhos conectados › Conectar um aparelho** e aponte a câmera para o código. Se o código não aparecer ou expirar, clique em **Gerar novo QR Code**. As conversas já importadas continuam guardadas.
