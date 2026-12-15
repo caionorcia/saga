@@ -151,6 +151,16 @@ describe('campanha: relatório, IA e interface', () => {
     expect(p.system).toMatch(/Não invente/)
   })
 
+  it("v0.20.2: ok curto, agradecimento e resposta colaborativa contam como topou; pergunta em aberto e resposta automática, incerto", () => {
+    const { system, user } = buildOutcomePrompt("Estou finalizando o arquivo, te mando assim que ficar pronto.", ["Beleza", "Tks"])
+    expect(user).toMatch(/^Mensagem do mentor:/)
+    expect(system).toMatch(/"topou": sinal positivo/)
+    for (const ok of ["beleza", "tá bem", "obrigado", "tks"]) expect(system).toContain(ok)
+    expect(system).toMatch(/resposta curta e cordial a um aviso também é "topou"/)
+    expect(system).toMatch(/"incerto": ainda falta o mentor agir/)
+    expect(system).toMatch(/resposta é automática/)
+  })
+
   it('os botões aceitos pelo IPC e a linha das Configurações', () => {
     expect(isCampaignAction({ kind: 'send', text: 'Oi' })).toBe(true)
     expect(isCampaignAction({ kind: 'send', text: '' })).toBe(false)

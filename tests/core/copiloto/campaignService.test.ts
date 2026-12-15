@@ -164,7 +164,7 @@ describe('campanha no privado no serviço (v0.14.0, Adendo v2.2)', () => {
     const llm: LlmProvider = {
       name: 'groq',
       complete: async (p: { system: string; user: string }) => {
-        if (p.system.startsWith('Você ajuda um mentor a acompanhar um convite')) {
+        if (p.system.startsWith('Você ajuda um mentor a acompanhar uma mensagem')) {
           outcomeCalls.push(p.user)
           const r = outcomeReply(p.user)
           if (!r) throw new Error('sem IA')

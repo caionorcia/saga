@@ -638,6 +638,10 @@ O botão **Atualizar mensagens** reconecta na hora, e o WhatsApp entrega o que f
 
 Em 14/12/2026 as respostas dos mentorados pararam de chegar ao SagaZap: só entravam aos poucos, a cada reconexão, com horas de atraso (o envio continuava normal). O registro mostrava "Stream Errored (ack)" várias vezes ao dia. A causa estava na biblioteca que conecta ao WhatsApp (Baileys 7.0.0-rc14): um erro ao ler uma mensagem podia parar a leitura das seguintes, e o WhatsApp, sem a confirmação, derrubava a conexão. A versão 0.20.1 usa a Baileys 7.0.2, que corrige isso (e traz correções de segurança). Nada muda na tela, e o vínculo com o celular continua o mesmo.
 
+### Respostas das campanhas mais bem entendidas (versão 0.20.2)
+
+Antes, um "beleza", "tá bem" ou "obrigado" em resposta a um aviso da campanha virava "dúvida". Agora conta como sinal positivo ("Toparam"), assim como quem manda o que foi pedido, diz que vai fazer ou responde a pergunta de acompanhamento sem pendência. Fica como dúvida só quando ainda falta você agir: pergunta em aberto, pedido de ajuda, problema, objeção, resposta automática ou outro assunto.
+
 ### Apareceu "vincule novamente"
 
 Acontece quando o aparelho é removido em **WhatsApp › Aparelhos conectados** no celular. Clique em **Reconectar**: o SagaZap mostra um QR Code novo por cima das conversas. No celular, abra **WhatsApp › Aparelhos conectados › Conectar um aparelho** e aponte a câmera para o código. Se o código não aparecer ou expirar, clique em **Gerar novo QR Code**. As conversas já importadas continuam guardadas.
