@@ -59,7 +59,7 @@ export class LlmRefusalError extends Error {
  * (`GroqModels`). A setting `llm.groq.model`, se gravada, vale enquanto não der 404.
  */
 export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b'
-export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5'
+export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-6'
 export const SETTING_GROQ_MODEL = 'llm.groq.model'
 export const SETTING_CLAUDE_MODEL = 'llm.claude.model'
 
@@ -178,10 +178,11 @@ export function createLlm(kind: LlmName, apiKey: string, opts: CreateLlmOpts = {
           model: msg.model ?? model
         })
       }
-      const text = msg.content
-        .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
-        .map((b) => b.text)
-        .join('')
+      // Opus 5.6: resposta fora do schema chega com status 200 e este stop_reason; vale como saída inválida (tenta de novo)
+      if ((msg.stop_reason as string) === 'schema_enforcement_failed') throw new InvalidOutputError('Claude: schema_enforcement_failed')
+      // o JSON vem no último bloco de texto (blocos de raciocínio vêm antes)
+      const texts = msg.content.filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
+      const text = texts.length ? texts[texts.length - 1].text : ''
       return {
         text,
         inputTokens: msg.usage?.input_tokens ?? 0,

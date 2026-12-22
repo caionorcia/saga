@@ -248,12 +248,28 @@ describe('createLlm claude', () => {
     const r = await createLlm('claude', 'K', { client, repo }).complete({ system: 'S', user: 'U' })
     const a = create.mock.calls[0][0]
     expect(a).toMatchObject({
-      model: 'claude-opus-5-5', max_tokens: 4000, betas: ['server-side-fallback-2026-07-01'],
+      model: 'claude-opus-5-6', max_tokens: 4000, betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default', output_config: { effort: 'medium', format: { type: 'json_schema' } },
       system: 'S', messages: [{ role: 'user', content: 'U' }]
     })
     for (const k of ['thinking', 'temperature', 'top_p', 'top_k']) expect(a).not.toHaveProperty(k)
     expect(r).toMatchObject({ text: GOOD, inputTokens: 11, outputTokens: 22, model: 'claude-opus-5-5' })
+  })
+  it('schema_enforcement_failed vira saída inválida (para tentar de novo)', async () => {
+    const { client } = fakeClient(async () => ({
+      stop_reason: 'schema_enforcement_failed', model: 'claude-opus-5-6',
+      content: [{ type: 'text', text: '{' }], usage: { input_tokens: 1, output_tokens: 1 }
+    }))
+    await expect(createLlm('claude', 'K', { client, repo }).complete({ system: 'S', user: 'U' })).rejects.toBeInstanceOf(InvalidOutputError)
+  })
+  it('lê o JSON do último bloco de texto', async () => {
+    const { client } = fakeClient(async () => ({
+      stop_reason: 'end_turn', model: 'claude-opus-5-6',
+      content: [{ type: 'text', text: 'nota' }, { type: 'thinking', thinking: '' }, { type: 'text', text: GOOD }],
+      usage: { input_tokens: 1, output_tokens: 1 }
+    }))
+    const r = await createLlm('claude', 'K', { client, repo }).complete({ system: 'S', user: 'U' })
+    expect(r.text).toBe(GOOD)
   })
   it('sem retentativas ocultas do SDK: 429 sai após exatamente 1 chamada HTTP', async () => {
     let n = 0

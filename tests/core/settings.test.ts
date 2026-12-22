@@ -34,7 +34,7 @@ describe('SettingsStore', () => {
       transcriber: 'groq',
       dailyCapUsd: 1,
       startWithWindows: false,
-      claudeModel: 'claude-opus-5-5',
+      claudeModel: 'claude-opus-5-6',
       groqModel: DEFAULT_GROQ_MODEL,
       theme: 'system',
       keys: { groq: false, claude: false, openai: false, gemini: false, mistral: false },

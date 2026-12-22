@@ -3,6 +3,7 @@ import type { Repo } from '../db/repo'
 
 /** USD por 1 milhão de tokens. Tokens de raciocínio já vêm contados em output_tokens. */
 export const CLAUDE_PRICING: Record<string, { input: number; output: number }> = {
+  'claude-opus-5-6': { input: 4, output: 20 },
   'claude-opus-5-5': { input: 4, output: 20 },
   'claude-sonnet-5-5': { input: 2, output: 10 }
 }
@@ -11,7 +12,7 @@ export const CLAUDE_PRICING: Record<string, { input: number; output: number }> =
 export const OPENAI_TRANSCRIBE_USD_PER_MIN = 0.006
 
 /** Modelo desconhecido: preço do Opus (conservador). */
-const FALLBACK_PRICING = CLAUDE_PRICING['claude-opus-5-5']
+const FALLBACK_PRICING = CLAUDE_PRICING['claude-opus-5-6']
 
 export function claudePricing(model: string | undefined): { input: number; output: number } {
   if (!model) return FALLBACK_PRICING
