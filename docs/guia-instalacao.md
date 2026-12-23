@@ -642,6 +642,10 @@ Em 14/12/2026 as respostas dos mentorados pararam de chegar ao SagaZap: só entr
 
 Antes, um "beleza", "tá bem" ou "obrigado" em resposta a um aviso da campanha virava "dúvida". Agora conta como sinal positivo ("Toparam"), assim como quem manda o que foi pedido, diz que vai fazer ou responde a pergunta de acompanhamento sem pendência. Fica como dúvida só quando ainda falta você agir: pergunta em aberto, pedido de ajuda, problema, objeção, resposta automática ou outro assunto.
 
+### IA do Claude no Opus 5.6 (versão 0.21.0)
+
+Quando o SagaZap usa o Claude, ele passa a usar o modelo Opus 5.6, pelo mesmo preço do anterior. Se o Claude devolver uma resposta fora do formato esperado, o SagaZap trata como resposta inválida e tenta de novo, como já fazia nos outros casos. Os textos que a IA recebe não mudaram.
+
 ### Apareceu "vincule novamente"
 
 Acontece quando o aparelho é removido em **WhatsApp › Aparelhos conectados** no celular. Clique em **Reconectar**: o SagaZap mostra um QR Code novo por cima das conversas. No celular, abra **WhatsApp › Aparelhos conectados › Conectar um aparelho** e aponte a câmera para o código. Se o código não aparecer ou expirar, clique em **Gerar novo QR Code**. As conversas já importadas continuam guardadas.
